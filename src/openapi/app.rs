@@ -2579,6 +2579,7 @@ impl AppContext {
                 .unwrap_or_else(|| "nextPageToken".to_string()),
             no_pager: true,
             cli_name: String::new(),
+            inferred: None,
         };
 
         let pipeline = formatter::OutputPipeline {
@@ -2671,6 +2672,7 @@ impl AppContext {
                 .unwrap_or_else(|| "nextPageToken".to_string()),
             no_pager: true,
             cli_name: String::new(),
+            inferred: None,
         };
 
         let extra_headers = self.extra_headers_for_entry(entry, method, params_json)?;
@@ -3394,6 +3396,7 @@ pub(crate) fn build_pagination_config(
             .copied()
             .unwrap_or(false),
         cli_name: cli_name.to_string(),
+        inferred: None,
     }
 }
 
