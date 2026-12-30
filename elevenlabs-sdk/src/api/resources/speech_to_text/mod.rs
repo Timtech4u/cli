@@ -43,12 +43,14 @@ impl SpeechToTextClient {
     ///     client
     ///         .speech_to_text
     ///         .convert(
-    ///             &ConvertRequest {
+    ///             &ConvertRequest3 {
     ///                 token: Some("token".to_string()),
     ///                 enable_logging: Some(true),
     ///                 file: b"test file content".to_vec(),
     ///                 model_id: "scribe_v2".to_string(),
     ///                 language_code: None,
+    ///                 secondary_language_codes: None,
+    ///                 numbers_format: None,
     ///                 transcript_edit: None,
     ///                 tag_audio_events: None,
     ///                 num_speakers: None,
@@ -70,6 +72,7 @@ impl SpeechToTextClient {
     ///                 no_verbatim: None,
     ///                 use_speaker_library: None,
     ///                 detect_speaker_roles: None,
+    ///                 infer_speaker_names: None,
     ///                 entity_redaction: None,
     ///                 entity_redaction_mode: None,
     ///                 keyterms: None,

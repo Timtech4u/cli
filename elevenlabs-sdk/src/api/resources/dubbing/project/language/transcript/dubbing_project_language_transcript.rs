@@ -212,7 +212,7 @@ impl TranscriptClient3 {
             .await
     }
 
-    /// Enterprise only. Re-dub a target from its edited transcript, re-synthesizing only the edited regions (charged like a generation, less the free-regeneration allowance). Accepted asynchronously: the target returns to `processing` and sends a `dubbing_language_completed` event to the project's `webhook_ids` when the re-dub lands, carrying the new output URLs. Returns a conflict when the target has no edits to apply — nothing is dispatched and nothing is charged.
+    /// Enterprise only. Re-dub a target from its edited transcript, re-synthesizing only the edited regions plus any segments named in `segment_ids` (charged like a generation, less the free-regeneration allowance). Name unedited segments in `segment_ids` to get a fresh take of them. Accepted asynchronously: the target returns to `processing` and sends a `dubbing_language_completed` event to the project's `webhook_ids` when the re-dub lands, carrying the new output URLs. Returns a conflict when the target has no edits to apply and no `segment_ids` are given — nothing is dispatched and nothing is charged.
     ///
     /// # Arguments
     ///
@@ -235,23 +235,17 @@ impl TranscriptClient3 {
     ///         ..Default::default()
     ///     };
     ///     let client = ElevenlabsClient::new(config).expect("Failed to build client");
-    ///     client
-    ///         .dubbing
-    ///         .project
-    ///         .language
-    ///         .transcript
-    ///         .regenerate(
-    ///             &"proj_1601kwkyxp0hfzvtmyxwqxx6mcy3".to_string(),
-    ///             &"lang_1001kwkyxp0je6ktn4knsfrasx5s".to_string(),
-    ///             None,
-    ///         )
-    ///         .await;
+    ///     client.dubbing.project.language.transcript.regenerate(&"proj_1601kwkyxp0hfzvtmyxwqxx6mcy3".to_string(), &"lang_1001kwkyxp0je6ktn4knsfrasx5s".to_string(), &BodyRegenerateDubbingTargetV1DubbingProjectProjectIdLanguageLanguageIdTranscriptRegeneratePost {
+    ///         segment_ids: Some(vec!["0199a3f0-3e4f-7abc-8def-0123456789cd".to_string()]),
+    ///         ..Default::default()
+    ///     }, None).await;
     /// }
     /// ```
     pub async fn regenerate(
         &self,
         project_id: &str,
         language_id: &str,
+        request: &BodyRegenerateDubbingTargetV1DubbingProjectProjectIdLanguageLanguageIdTranscriptRegeneratePost,
         options: Option<RequestOptions>,
     ) -> Result<DubbingRegenerateResponse, ApiError> {
         self.http_client
@@ -261,7 +255,7 @@ impl TranscriptClient3 {
                     "v1/dubbing/project/{}/language/{}/transcript/regenerate",
                     project_id, language_id
                 ),
-                None,
+                Some(serde_json::to_value(request).map_err(ApiError::Serialization)?),
                 None,
                 options,
             )

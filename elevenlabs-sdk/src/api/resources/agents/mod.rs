@@ -12,6 +12,8 @@ pub mod whatsapp;
 pub use whatsapp::WhatsappClient;
 pub mod summaries;
 pub use summaries::SummariesClient;
+pub mod subagents;
+pub use subagents::SubagentsClient;
 pub mod widget;
 pub use widget::WidgetClient;
 pub mod link;
@@ -24,6 +26,8 @@ pub mod tests;
 pub use tests::TestsClient;
 pub mod users;
 pub use users::UsersClient;
+pub mod issues;
+pub use issues::IssuesClient;
 pub mod triage_tickets;
 pub use triage_tickets::TriageTicketsClient;
 pub mod phone_numbers;
@@ -34,6 +38,8 @@ pub mod llm;
 pub use llm::LlmClient;
 pub mod tools;
 pub use tools::ToolsClient;
+pub mod analysis_items;
+pub use analysis_items::AnalysisItemsClient;
 pub mod settings;
 pub use settings::SettingsClient;
 pub mod secrets;
@@ -56,8 +62,16 @@ pub mod drafts;
 pub use drafts::DraftsClient;
 pub mod merge_proposals;
 pub use merge_proposals::MergeProposalsClient;
+pub mod outbound_campaigns;
+pub use outbound_campaigns::OutboundCampaignsClient;
 pub mod procedures;
 pub use procedures::ProceduresClient;
+pub mod user_memory;
+pub use user_memory::UserMemoryClient;
+pub mod agents_users;
+pub use agents_users::AgentsUsersClient;
+pub mod realtime;
+pub use realtime::RealtimeClient;
 pub mod agents;
 pub use agents::AgentsClient2;
 pub mod analytics;
@@ -71,17 +85,20 @@ pub struct AgentsClient {
     pub exotel: ExotelClient,
     pub whatsapp: WhatsappClient,
     pub summaries: SummariesClient,
+    pub subagents: SubagentsClient,
     pub widget: WidgetClient,
     pub link: LinkClient,
     pub hold_audio: HoldAudioClient,
     pub knowledge_base: KnowledgeBaseClient,
     pub tests: TestsClient,
     pub users: UsersClient,
+    pub issues: IssuesClient,
     pub triage_tickets: TriageTicketsClient,
     pub phone_numbers: PhoneNumbersClient,
     pub llm_usage: LlmUsageClient,
     pub llm: LlmClient,
     pub tools: ToolsClient,
+    pub analysis_items: AnalysisItemsClient,
     pub settings: SettingsClient,
     pub secrets: SecretsClient,
     pub batch_calls: BatchCallsClient,
@@ -93,7 +110,11 @@ pub struct AgentsClient {
     pub deployments: DeploymentsClient,
     pub drafts: DraftsClient,
     pub merge_proposals: MergeProposalsClient,
+    pub outbound_campaigns: OutboundCampaignsClient,
     pub procedures: ProceduresClient,
+    pub user_memory: UserMemoryClient,
+    pub agents_users: AgentsUsersClient,
+    pub realtime: RealtimeClient,
     pub agents: AgentsClient2,
     pub analytics: AnalyticsClient,
     pub dashboard: DashboardClient,
@@ -108,17 +129,20 @@ impl AgentsClient {
             exotel: ExotelClient::new(config.clone())?,
             whatsapp: WhatsappClient::new(config.clone())?,
             summaries: SummariesClient::new(config.clone())?,
+            subagents: SubagentsClient::new(config.clone())?,
             widget: WidgetClient::new(config.clone())?,
             link: LinkClient::new(config.clone())?,
             hold_audio: HoldAudioClient::new(config.clone())?,
             knowledge_base: KnowledgeBaseClient::new(config.clone())?,
             tests: TestsClient::new(config.clone())?,
             users: UsersClient::new(config.clone())?,
+            issues: IssuesClient::new(config.clone())?,
             triage_tickets: TriageTicketsClient::new(config.clone())?,
             phone_numbers: PhoneNumbersClient::new(config.clone())?,
             llm_usage: LlmUsageClient::new(config.clone())?,
             llm: LlmClient::new(config.clone())?,
             tools: ToolsClient::new(config.clone())?,
+            analysis_items: AnalysisItemsClient::new(config.clone())?,
             settings: SettingsClient::new(config.clone())?,
             secrets: SecretsClient::new(config.clone())?,
             batch_calls: BatchCallsClient::new(config.clone())?,
@@ -130,7 +154,11 @@ impl AgentsClient {
             deployments: DeploymentsClient::new(config.clone())?,
             drafts: DraftsClient::new(config.clone())?,
             merge_proposals: MergeProposalsClient::new(config.clone())?,
+            outbound_campaigns: OutboundCampaignsClient::new(config.clone())?,
             procedures: ProceduresClient::new(config.clone())?,
+            user_memory: UserMemoryClient::new(config.clone())?,
+            agents_users: AgentsUsersClient::new(config.clone())?,
+            realtime: RealtimeClient::new(config.clone())?,
             agents: AgentsClient2::new(config.clone())?,
             analytics: AnalyticsClient::new(config.clone())?,
             dashboard: DashboardClient::new(config.clone())?,
@@ -202,6 +230,7 @@ impl AgentsClient {
     /// * `agent_id` - The id of an agent. This is returned on agent creation.
     /// * `version_id` - The ID of the agent version to use
     /// * `branch_id` - The ID of the branch to use
+    /// * `include_procedure_generated_workflow_elements` - Whether to include the workflow nodes and edges generated from structured procedures. When false, the workflow contains only authored elements.
     /// * `options` - Additional request options such as headers, timeout, etc.
     ///
     /// # Returns
@@ -226,6 +255,7 @@ impl AgentsClient {
     ///             &AgentsGetQueryRequest {
     ///                 version_id: Some("version_id".to_string()),
     ///                 branch_id: Some("branch_id".to_string()),
+    ///                 include_procedure_generated_workflow_elements: Some(true),
     ///                 ..Default::default()
     ///             },
     ///             None,
@@ -247,6 +277,12 @@ impl AgentsClient {
                 QueryBuilder::new()
                     .string("version_id", request.version_id.clone())
                     .string("branch_id", request.branch_id.clone())
+                    .bool(
+                        "include_procedure_generated_workflow_elements",
+                        request
+                            .include_procedure_generated_workflow_elements
+                            .clone(),
+                    )
                     .build(),
                 options,
             )
@@ -258,6 +294,7 @@ impl AgentsClient {
     /// # Arguments
     ///
     /// * `agent_id` - The id of an agent. This is returned on agent creation.
+    /// * `force` - If set to true, the agent is deleted even if other agents use it as a subagent, and it is removed from those agents and their branches.
     /// * `options` - Additional request options such as headers, timeout, etc.
     ///
     /// # Returns
@@ -277,13 +314,21 @@ impl AgentsClient {
     ///     let client = ElevenlabsClient::new(config).expect("Failed to build client");
     ///     client
     ///         .agents
-    ///         .delete(&"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(), None)
+    ///         .delete(
+    ///             &"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(),
+    ///             &AgentsDeleteQueryRequest {
+    ///                 force: Some(true),
+    ///                 ..Default::default()
+    ///             },
+    ///             None,
+    ///         )
     ///         .await;
     /// }
     /// ```
     pub async fn delete(
         &self,
         agent_id: &str,
+        request: &AgentsDeleteQueryRequest,
         options: Option<RequestOptions>,
     ) -> Result<(), ApiError> {
         self.http_client
@@ -291,7 +336,9 @@ impl AgentsClient {
                 Method::DELETE,
                 &format!("v1/convai/agents/{}", agent_id),
                 None,
-                None,
+                QueryBuilder::new()
+                    .bool("force", request.force.clone())
+                    .build(),
                 options,
             )
             .await
@@ -304,6 +351,7 @@ impl AgentsClient {
     /// * `agent_id` - The id of an agent. This is returned on agent creation.
     /// * `enable_versioning_if_not_enabled` - Deprecated: all agents are versioned. This parameter is ignored.
     /// * `branch_id` - The ID of the branch to use
+    /// * `include_procedure_generated_workflow_elements` - Whether to include the workflow nodes and edges generated from structured procedures. When false, the workflow contains only authored elements.
     /// * `options` - Additional request options such as headers, timeout, etc.
     ///
     /// # Returns
@@ -328,6 +376,7 @@ impl AgentsClient {
     ///             &UpdateAgentRequest {
     ///                 enable_versioning_if_not_enabled: Some(true),
     ///                 branch_id: Some("branch_id".to_string()),
+    ///                 include_procedure_generated_workflow_elements: Some(true),
     ///                 ..Default::default()
     ///             },
     ///             None,
@@ -352,6 +401,12 @@ impl AgentsClient {
                         request.enable_versioning_if_not_enabled.clone(),
                     )
                     .string("branch_id", request.branch_id.clone())
+                    .bool(
+                        "include_procedure_generated_workflow_elements",
+                        request
+                            .include_procedure_generated_workflow_elements
+                            .clone(),
+                    )
                     .build(),
                 options,
             )
@@ -436,7 +491,7 @@ impl AgentsClient {
             .await
     }
 
-    /// Create a new agent by duplicating an existing one. The new agent gets a copy of every unarchived branch of the source agent, each with the same name and description and starting from the latest version on that branch. Version history, drafts, archived branches and traffic deployments are not copied, so the new agent routes all traffic to its main branch.
+    /// Create a new agent by duplicating an existing one. The new agent gets a copy of every unarchived branch of the source agent, each with the same name and description and starting from the latest version on that branch. The live traffic split is copied onto the new branches, with any share held by a branch that was not copied moved to main. Version history, drafts, archived branches, past traffic splits and experiments are not copied.
     ///
     /// # Arguments
     ///
@@ -462,7 +517,7 @@ impl AgentsClient {
     ///         .agents
     ///         .duplicate(
     ///             &"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(),
-    ///             &BodyDuplicateAgentV1ConvaiAgentsAgentIDDuplicatePost {
+    ///             &BodyDuplicateAgentV1ConvaiAgentsAgentIdDuplicatePost {
     ///                 ..Default::default()
     ///             },
     ///             None,
@@ -513,7 +568,7 @@ impl AgentsClient {
     ///         .agents
     ///         .simulate_conversation(
     ///             &"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(),
-    ///             &BodySimulatesAConversationV1ConvaiAgentsAgentIDSimulateConversationPost {
+    ///             &BodySimulatesAConversationV1ConvaiAgentsAgentIdSimulateConversationPost {
     ///                 simulation_specification: ConversationSimulationSpecification {
     ///                     simulated_user_config: AgentConfig {
     ///                         first_message: Some("Hello, how can I help you today?".to_string()),
@@ -574,7 +629,7 @@ impl AgentsClient {
     ///         .agents
     ///         .simulate_conversation_stream(
     ///             &"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(),
-    ///             &BodySimulatesAConversationStreamV1ConvaiAgentsAgentIDSimulateConversationStreamPost {
+    ///             &BodySimulatesAConversationStreamV1ConvaiAgentsAgentIdSimulateConversationStreamPost {
     ///                 simulation_specification: ConversationSimulationSpecification {
     ///                     simulated_user_config: AgentConfig {
     ///                         first_message: Some("Hello, how can I help you today?".to_string()),
@@ -640,6 +695,7 @@ impl AgentsClient {
     ///                     test_id: "test_id".to_string(),
     ///                     ..Default::default()
     ///                 }],
+    ///                 name: None,
     ///                 agent_config_override: None,
     ///                 branch_id: None,
     ///                 repeat_count: None,

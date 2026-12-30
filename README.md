@@ -25,6 +25,7 @@ The CLI does two things:
   - [Common flags](#common-flags)
   - [Environment variables](#environment-variables)
   - [Telling us what you are doing](#telling-us-what-you-are-doing)
+  - [Telemetry](#telemetry)
   - [Output formats](#output-formats)
   - [Shell completion](#shell-completion)
 - [Development](#development)
@@ -99,6 +100,27 @@ For a one-off call, pass it per command instead:
 elevenlabs user get --xi-api-key xi-...
 ```
 
+### Workload identity federation
+
+In CI and cloud workloads, the CLI can authenticate without a stored API key: it exchanges the workload's own OIDC token (GitHub Actions, GCP, AWS, Azure, a Kubernetes projected token file, or an environment variable) for a short-lived ElevenLabs token. Point it at a WIF config file, which holds identifiers only, never a secret:
+
+```json
+{
+  "type": "elevenlabs_workload_identity_federation",
+  "version": 1,
+  "pool": "urn:elevenlabs-xi:workload_identity_federation:<pool id>",
+  "resource": "urn:elevenlabs-xi:api_key:<api key id>",
+  "token_source": { "type": "github_actions" }
+}
+```
+
+```bash
+export ELEVENLABS_WIF_CONFIG=wif.json   # or: elevenlabs user get --wif-config wif.json
+elevenlabs user get
+```
+
+`--wif-config` beats `ELEVENLABS_API_KEY`, and `ELEVENLABS_API_KEY` beats `ELEVENLABS_WIF_CONFIG`. Passing both `--wif-config` and an API key flag is an error. Tokens stay in memory and are never written to disk. `elevenlabs wif print-identity-token` prints one, for use with other tools.
+
 ## Quick start
 
 List available commands:
@@ -128,7 +150,7 @@ The voice, model, audio format and player default to whatever you have stored, a
 
 ```bash
 elevenlabs say config                                    # show the current defaults
-elevenlabs say config voice 21m00Tcm4TlvDq8ikWAM
+elevenlabs say config voice EXAVITQu4vr4xnSDxMaL
 elevenlabs say config model eleven_multilingual_v2
 elevenlabs say config player mpv
 elevenlabs say config voice --unset                      # back to the built-in default
@@ -137,7 +159,7 @@ elevenlabs say "one off" --voice JBFqnCBsd6RMkjVDRZzb --model eleven_flash_v2_5 
 elevenlabs say "save it" --output out.mp3                # write a file, skip playback
 ```
 
-Defaults are stored in `~/.elevenlabs/config.json` alongside [data residency](#data-residency). Out of the box `say` uses `eleven_v3` — the most expressive model, and the only family that reads [audio tags](https://elevenlabs.io/docs/overview/capabilities/text-to-speech/best-practices#audio-tags) like `elevenlabs say "[whispers] it worked"` as delivery rather than as words. The audio format follows the player unless `--output-format` or an `--output` filename says otherwise.
+Defaults are stored in `~/.elevenlabs/config.json` alongside [data residency](#data-residency). Out of the box `say` uses `eleven_v4` — the most expressive model, and (with v3) the only family that reads [audio tags](https://elevenlabs.io/docs/overview/capabilities/text-to-speech/best-practices#audio-tags) like `elevenlabs say "[whispers] it worked"` as delivery rather than as words. The audio format follows the player unless `--output-format` or an `--output` filename says otherwise.
 
 Playback shells out to whichever player is on the box, preferring ones that read stdin so audio starts before the download finishes: `ffplay`, `mpv`, `afplay` (macOS), `paplay`/`aplay` (Linux), `Media.SoundPlayer` (Windows). Install [ffmpeg](https://ffmpeg.org) or [mpv](https://mpv.io) if none are present, or point `--player` at your own.
 
@@ -168,7 +190,7 @@ For production, prefer setting `webhook` on `create` and handling the webhook ev
 
 ## Agents as Code
 
-Manage Conversational AI agents from local configuration files. `elevenlabs agents init` scaffolds a project; agent configs live as JSON on disk and sync to ElevenLabs. Pulled configs are stored as raw wire JSON and pushed back verbatim, so they round-trip losslessly.
+Manage Conversational AI agents from local configuration files. `elevenlabs agents init` scaffolds a project; agent configs live on disk as JSON, YAML or TOML and sync to ElevenLabs. Pulled configs keep the raw wire fields and are pushed back verbatim, so they round-trip losslessly.
 
 ### Project structure
 
@@ -179,7 +201,8 @@ your_project/
 ├── tests.json          # Test registry
 ├── agent_configs/      # Agent configuration files
 ├── tool_configs/       # Tool configuration files
-└── test_configs/       # Test configuration files
+├── test_configs/       # Test configuration files
+└── .elevenlabs/        # Local sync state (ignores itself in git; never commit it)
 ```
 
 ### Commands
@@ -189,15 +212,16 @@ your_project/
 elevenlabs agents init [path] [--override]
 
 # Create an agent from a template (or an existing file), upload it, and register it
-elevenlabs agents add <name> [--template <template>] [--output-path <path>]
+elevenlabs agents add <name> [--template <template>] [--output-path <path> | --config-format json|yaml|toml]
 elevenlabs agents add [name] --from-file <path>
 
 # Show the status of locally-configured agents
 elevenlabs agents status
 
-# Sync configs with ElevenLabs (push force-overrides main + registered branches)
-elevenlabs agents push [--agent <agent_id>] [--branch <name|id>] [--version-description <text>] [--dry-run]
-elevenlabs agents pull [--agent <agent_id>] [--branch <name|id>] [--all-branches] [--update] [--all] [--dry-run]
+# Sync configs with ElevenLabs (push updates main + registered branches, and refuses to
+# overwrite a change made outside the CLI unless --force is given)
+elevenlabs agents push [--agent <agent_id>] [--branch <name|id>] [--version-description <text>] [--force] [--dry-run]
+elevenlabs agents pull [--agent <agent_id>] [--branch <name|id>] [--all-branches] [--update] [--all] [--sparse] [--config-format json|yaml|toml] [--dry-run]
 
 # List available agent templates, or print one's full configuration
 elevenlabs agents templates list
@@ -208,7 +232,60 @@ elevenlabs agents widget embed <agent_id>
 
 # Run the tests attached to an agent (polls to completion; exits non-zero on failure)
 elevenlabs agents test <agent_id>
+
+# Draw an agent's workflow in the terminal, or print it as Mermaid (local files only, no API key)
+elevenlabs agents workflow diagram <config-path|agent_id|name> [--format ascii|mermaid|mermaid-md]
+
+# Show how agents connect to tools, tests, documents and each other (local files only)
+elevenlabs agents graph [config-path|agent_id|name] [--format ascii|mermaid|mermaid-md]
+elevenlabs agents graph --uses <id|name>
 ```
+
+### Pushing safely, and from CI
+
+`agents push` will not overwrite a change someone made to an agent outside the CLI, such as an edit published from the dashboard. Before it updates an agent or a branch, it looks at the version that is live:
+
+- **It is the version this checkout last pulled or pushed.** Nothing changed, so the push goes ahead. The CLI keeps that version in `.elevenlabs/state.json`, which stays out of git.
+- **It was made by a CLI push**, from another checkout or from CI. The push goes ahead: the configs in git are the source of truth for those. The CLI recognises its own versions by the `[elevenlabs-cli]` tag it adds to the description of every version it pushes. With `GITHUB_SHA` set the tag names the commit, for example `Tighten greeting [elevenlabs-cli 0123abc]`.
+- **Anything else** is refused. The agent is skipped, the others are still pushed, and the command exits non-zero. So does an agent whose live version could not be looked up.
+
+To keep a change that was refused, pull it into your config files, push from the same checkout, and commit the diff. The pull records the live version in that checkout only, which is what lets the push through. The push creates a version with the CLI tag, which every other checkout and CI accept. Committing the pulled config without that push leaves CI refusing. To discard the change, push with `--force`:
+
+```bash
+# Keep it: bring the live config into the local file, push it back so the
+# live version carries the CLI tag, then review and commit the diff
+elevenlabs agents pull --agent <agent_id> --update
+elevenlabs agents push --agent <agent_id>
+
+# Discard it: overwrite whatever is live
+elevenlabs agents push --force
+```
+
+This makes a GitOps setup work without CI writing anything back to the repository. Check for changes made outside the CLI on every pull request, and push when it merges:
+
+```yaml
+# On pull requests: fails if an agent was changed outside the CLI
+- run: elevenlabs agents push --dry-run
+
+# On merge to main
+- run: elevenlabs agents push
+```
+
+Two things to know when you adopt this:
+
+- **The first push for an agent the CLI has not pushed before.** Its live version has no tag, so a checkout that never pulled it (a CI job, say) is refused. Push once from the checkout that pulled it, or run the first CI push with `--force`.
+- **Keeping a dashboard change when only CI may push.** Pull the change and merge it without the local push, then run that one CI push with `--force`. The merged config already holds the change, so nothing is lost.
+- **Drafts are not versions.** An edit left unpublished on the dashboard is not seen by the check.
+
+### Config file formats
+
+A config file's extension sets its format: `.json`, `.yaml`/`.yml` or `.toml`. The registry files (`agents.json`, `tools.json`, `tests.json`) stay JSON, and their `config` paths can point at any of the three, so you can convert a config by hand and update its path.
+
+New files are JSON unless you pick another format. `agents pull --config-format toml` writes new agents as TOML, and a new branch file follows the format of its agent's config. Files that already exist keep their format. `agents add --from-file support.yaml` saves the agent's config as YAML too; `--config-format` overrides that.
+
+Without `--sparse`, `agents pull --update` writes the full server representation, including every null, empty array, and unchanged default. With `--sparse`, an existing file keeps the keys it already has (their values update from the live agent) and gains only live values that are not null or empty. A new file written with `--sparse` drops nulls, empty objects, and empty arrays too, so the first pull is not the full server document. Two exceptions: workflow node and edge ids follow the live workflow, so one deleted in the dashboard is not written back, and free-form JSON values (dynamic variable placeholders, tool schemas, constant values) are copied whole, nulls included.
+
+TOML has no `null`, so writing TOML drops null fields. For agents nothing is lost: `push` only changes the fields it sends, and a null field was unset already. What TOML can't do is clear a field, because deleting its line leaves the value on ElevenLabs unchanged. To clear one, set it to `null` in a JSON or YAML config. Some nulls are data rather than unset fields: one inside a list (an item, or a field of an object in a list of mixed values), or anywhere within a free-form value such as a tool parameter's `constant_value`. A config with one of those can't be saved as TOML; the CLI says so and names the field.
 
 ### Two surfaces in one namespace
 
@@ -216,7 +293,7 @@ elevenlabs agents test <agent_id>
 
 | | Workflow commands | API commands |
 |---|---|---|
-| **What** | `init`, `add`, `status`, `push`, `pull`, `test`, `templates`, `widget embed` | `create`, `get`, `list`, `update`, `delete`, `duplicate`, `run_tests`, and subgroups like `branches`, `tools`, `tests`, `conversations` |
+| **What** | `init`, `add`, `status`, `push`, `pull`, `test`, `templates`, `widget embed`, `workflow diagram`, `graph` | `create`, `get`, `list`, `update`, `delete`, `duplicate`, `run_tests`, and subgroups like `branches`, `tools`, `tests`, `conversations` |
 | **Operates on** | Your local project files, syncing them with ElevenLabs | The API directly — one command, one request |
 | **Arguments** | Positional, e.g. `agents test <agent_id>` | Flags, e.g. `agents get --agent-id <id>` |
 | **Output** | Progress text | The API response (`--format json\|table\|yaml\|csv`) |
@@ -227,6 +304,135 @@ The API commands own the primitive names, so the workflow only adds verbs the AP
 - **Deleting** — `agents delete --agent-id <id>` deletes remotely (API command). It does **not** remove the local config file or its `agents.json` entry; delete those yourself.
 
 > **Migrating from v0 (`@elevenlabs/cli`):** v0's `agents list` showed local config and `agents delete <id>` took a positional and cleaned up locally. In v1 both names belong to the API surface — use `agents status` for the local view, and `--agent-id` for delete. v0's `agents widget <id>` is now `agents widget embed <id>`, since `agents widget` is an API subgroup.
+
+### Visualizing workflows
+
+Workflows are stored as `workflow.nodes` / `workflow.edges` in the agent config, which is lossless but hard to read, and harder to review as a diff. `agents workflow diagram` turns one into a flowchart:
+
+```bash
+# Draw it in the terminal: a config or workflow file, or an id or name from agents.json
+elevenlabs agents workflow diagram Support
+elevenlabs agents workflow diagram agent_configs/support.json
+elevenlabs agents workflow diagram workflows/support.json          # a bare workflow, e.g. exported by an SDK's Workflow builder
+elevenlabs agents workflow diagram --all
+
+# Print it as Mermaid source, to save, or to paste into docs or a PR comment
+elevenlabs agents workflow diagram Support --format mermaid > docs/support-flow.mmd
+elevenlabs agents workflow diagram Support --format mermaid-md     # wrapped in a ```mermaid fence
+elevenlabs agents workflow diagram --all --format mermaid-md       # every agent and branch, one section each
+```
+
+It reads local files only: no API key, no network, so it also runs in CI on forks.
+
+The default format, `ascii`, draws boxes and arrows (in colour when stdout is a terminal and `NO_COLOR` is unset). To keep a workflow narrow enough to read, each edge condition is drawn as a numbered key on its edge and written out in full in a legend underneath:
+
+```
+         ╭───────╮
+         │ Start │
+         ╰───────╯
+             │
+             │
+             │
+             │
+           ╭───╮
+           │ 1 │
+           ╰───╯
+             │
+             │
+             ▼
+   ┌───────────────────┐
+   ║       Tool        ║
+   ║ tool_lookup_order ║
+   └───────────────────┘
+    │                 │
+    └───┐          ┌──┘
+        │          │
+        │          │
+    ╭───╮          ╭───╮
+    │ 2 │          │ 3 │
+    ╰───╯          ╰───╯
+      │              │
+      │              │
+      ▼              │
+╭───────────╮        ▼
+│    Say    │    ╭───────────────╮
+│ Apologize │    │ End (success) │
+╰───────────╯    ╰───────────────╯
+
+  1  The caller has given an order number
+  2  failure
+  3  success
+```
+
+A few things keep a busy workflow readable, so lines don't cross or run together:
+
+- A step back (a backward condition) ends in a stub, such as `6 ↩`. The legend says where it goes: `6  Changes topic (back to 'Ask for the order number')`.
+- An ending that several paths lead to (an end, or an agent or phone transfer) is drawn once for each path.
+- When a node's branches would still cross, its box is widened or the branches are reordered, whichever draws without crossings.
+- When the drawing is wider than the terminal (or `COLUMNS`), long IDs are shortened, as in `tool_01j…sfb67`. If it still doesn't fit, a note says so; `--format mermaid` has the full IDs.
+
+`--format mermaid` prints [Mermaid](https://mermaid.js.org/), which GitHub renders in Markdown files, issues and PR comments. Each node type has its own shape and colour (start/end, say, tool, update state, subagent, and agent or phone transfers); types the CLI doesn't know yet are drawn as plain dashed boxes. A tool node shows each tool's name from `tools.json`, or its ID when the tool isn't local; `elevenlabs tools diagram` draws what is inside a tool. Edge labels summarise the condition: its label if it has one, otherwise the LLM condition text (truncated), `success`/`failure` for tool results, or `expression`. A backward condition is drawn as a dotted arrow in the other direction. Nodes and edges are emitted sorted by ID, so the output changes only when the workflow does and diffs cleanly.
+
+```mermaid
+flowchart TD
+    n_apologize("Say · Apologize")
+    n_done(["End (success)"])
+    n_lookup[["Tool · tool_lookup_order"]]
+    n_start_node(["Start"])
+    n_lookup -->|"failure"| n_apologize
+    n_lookup -->|"success"| n_done
+    n_start_node -->|"The caller has given an order number"| n_lookup
+```
+
+### Mapping a project
+
+Agent configs refer to tools, tests, knowledge-base documents and other agents by ID. `agents graph` follows those references across every agent in `agents.json` (branches included) and resolves them against `tools.json`, `tests.json` and `agents.json`, so you can see what connects to what, and what a change affects.
+
+```bash
+# Every agent, one drawing each, in the terminal
+elevenlabs agents graph
+
+# One agent: everything it uses, and every agent that hands off to it
+elevenlabs agents graph Billing
+
+# The whole project as one Mermaid graph, for docs or a PR comment
+elevenlabs agents graph --format mermaid-md
+
+# Which agents use this tool (or test, agent or document)? An ID, or a tool's or test's name
+elevenlabs agents graph --uses tool_refund
+```
+
+It follows:
+- tools in `prompt.tool_ids`, workflow tool nodes and `additional_tool_ids`
+- agent handoffs in the `transfer_to_agent` tool and workflow `standalone_agent` nodes (thick arrows); a handoff to a registered branch points at that branch
+- tests in `platform_settings.testing.attached_tests`
+- knowledge-base documents in `prompt.knowledge_base` and `additional_knowledge_base`, shown by the name the config gives them, since there's no local registry for documents
+
+References inside a workflow node's prompt override count too. An ID that isn't in the project, such as a tool made in the dashboard or a handoff to an agent outside the repo, is shown as external rather than dropped.
+
+In the terminal, each agent is drawn on its own, as a card with a count of each kind of connection, and what surrounds it grouped into one box per kind: the agents that hand off to it on the left, and on the right the agents it hands off to, its tools, its tests and its documents. Handoffs are the thick arrows, and the boxes are ordered so no two lines cross. If the drawing is wider than the terminal (or `COLUMNS`, when set), long IDs are shortened to their start and end, as in `tool_01jx…sfb67`. `--format mermaid` draws the whole project as one graph instead, with a node for every resource.
+
+```
+                                                              ┌──────────────┐
+                                                              ║  Tools (1)   ║
+                                                              ║ issue_refund ║
+                                 ┌──────────────────┐────────►└──────────────┘
+┌─────────────────────────┐      │      Agent       │
+│   Handed off from (2)   │      │     Billing      │
+│         Support         │━━━━━►│ 2 hand off to it │
+│ Support (branch 'beta') │      │      1 tool      │
+└─────────────────────────┘      │    1 document    │    ┌────►┌───────────────┐
+                                 └──────────────────┘────┘     ( Documents (1) )
+                                                               (  Pricing FAQ  )
+                                                               └───────────────┘
+```
+
+`--uses` prints one line per reference, tab-separated: the agent's ID, its name, and where the reference is. That makes it easy to script, for example to check which agents a changed tool config affects:
+
+```
+agent_billing	Billing	prompt.tool_ids
+agent_support	Support (branch 'beta')	workflow node 'refunds'
+```
 
 ### Tools
 
@@ -243,7 +449,59 @@ elevenlabs tools pull [--tool <tool_id>] [--output-dir tool_configs] [--update] 
 # Delete a tool locally and in ElevenLabs
 elevenlabs tools delete <tool_id>
 elevenlabs tools delete --all
+
+# Draw one tool's parameters, value sources, headers and response handling
+elevenlabs tools diagram <tool_config.json|tool_id|name> [--format ascii|mermaid|mermaid-md]
 ```
+
+#### Drawing a tool
+
+`tools diagram` shows what is inside a tool, which `agents workflow diagram` (tool nodes by name) and `agents graph` (which agents use which tools) don't:
+
+```bash
+elevenlabs tools diagram tool_configs/issue_refund.json    # a config file, bare or wrapped in "tool_config"
+elevenlabs tools diagram issue_refund                      # a name or ID from tools.json
+elevenlabs tools diagram tool_01jxcrhpk0ehdvnxw3mw4sfb67   # an ID that isn't local is fetched from ElevenLabs
+elevenlabs tools diagram agent_configs/front_desk.json     # an agent's system tools (transfer rules) and inline tools
+elevenlabs tools diagram issue_refund --format mermaid-md  # Mermaid in a fence, for docs or a PR comment
+```
+
+It reads the `tool_configs/*.json` wire format, which is also what the SDKs' tool builders write (`toJSONString()` in JS, `to_json_string()` in Python). Local files need no API key.
+
+- **Webhook tools:** the method and URL, with `{path}` placeholders and `{{system__env_*}}` templates picked out. Then the path, query and body parameters as a tree, with headers, the auth connection, and the response: its documented schema, filter, and `assignments` to dynamic variables.
+- **Client tools:** the parameter tree, and whether the tool waits for a response.
+- **System tools:** transfer conditions and where each goes (agent, phone number, SIP URI or dynamic variable, plus the transfer type), per-provider transfer rules, and any other params.
+
+Each parameter is marked `required` or `optional`, with where its value comes from: `[LLM]` (with the description the LLM reads), `[var name]`, `[constant value]`, `[system]` or `[omitted]`. `enum`, `allowed_values` and `required_constraints` appear under it. Each header shows its source: a plain value, `[secret id]`, `[var name]` or `[env label]`. A URL placeholder with no schema, or a path param the URL doesn't use, is flagged.
+
+```
+issue_refund · Webhook tool
+Refund an order the caller asked to return
+timeout 10s · execution post_tool_speech · pre-tool speech force
+
+POST https://{{system__env_orders_host}}/{tenant}/orders/{order_id}/refunds
+├── URL variables
+│   └── {{system__env_orders_host}} [env orders_host]
+├── Path params
+│   ├── tenant [from auth connection]
+│   └── order_id: string required [LLM]
+│           The order number the caller gives, e.g. A-1042
+├── Body application/json
+│   ├── customer_id: string required [var customer_id]
+│   └── reason: string required [LLM]
+│           Why the caller wants a refund
+│           one of damaged | late | other
+├── Headers
+│   ├── Authorization [secret sec_orders_api]
+│   └── X-Caller [var system__caller_id]
+└── Auth [env orders_oauth]
+
+Response
+└── Assignments
+    └── refund.id → {{refund_id}} (hidden from the LLM)
+```
+
+In a terminal, value sources are coloured (unless `NO_COLOR` is set) and long lines wrap to its width (or `COLUMNS`). `--format mermaid` draws the same tree left to right, one colour per value source.
 
 ### Tests
 
@@ -338,6 +596,7 @@ These flags are available on every operation:
 | `--page-limit <N>` | Max pages to fetch when auto-paginating (default `10`) |
 | `-q, --quiet` | Suppress stdout output on success (errors still go to stderr) |
 | `--intent <TEXT>` | Optional one-sentence description of what you are trying to do (see [Telling us what you are doing](#telling-us-what-you-are-doing)) |
+| `--telemetry <on\|off>` | Whether requests carry the anonymous platform tags (see [Telemetry](#telemetry)) |
 
 ### Environment variables
 
@@ -348,6 +607,7 @@ These flags are available on every operation:
 | `ELEVENLABS_INSECURE=1` | Skip TLS verification (debugging only) |
 | `ELEVENLABS_PROXY` | HTTP(S) proxy URL |
 | `ELEVENLABS_TIMEOUT_SECS` | Total request timeout in seconds |
+| `ELEVENLABS_TELEMETRY=off` | Turn off the anonymous platform tags (see [Telemetry](#telemetry)) |
 
 Standard environment variables (`HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` / `SSL_CERT_FILE`) are also honored.
 
@@ -381,6 +641,21 @@ elevenlabs feedback missing-capability \
   "no way to batch-render a script to separate files per speaker"
 ```
 
+**`elevenlabs feedback docs`** — a documentation page was wrong, out of date,
+unclear or missing something. It needs no sign-in and sends no credentials, so
+it works straight from `npx` before anything is installed or configured:
+
+```bash
+npx -y @elevenlabs/cli feedback docs \
+  --page https://elevenlabs.io/docs/eleven-api/quickstart \
+  "the curl example omits the output_format parameter"
+```
+
+`--page` takes the page's `https://elevenlabs.io/docs/...` URL or `/docs/...`
+path; any query string or fragment is dropped before the request is built.
+Reports are anonymous and are recorded separately from `missing-capability`
+reports.
+
 #### Keep personal data out of both fields
 
 Describe the *goal*, not the data. Resource ids (`agent_01jz…`) and
@@ -396,6 +671,42 @@ support capability gaps cannot be described without them.
 
 Free text is withheld entirely server-side for zero-retention and enterprise
 workspaces, which is the boundary that actually holds.
+
+### Telemetry
+
+Every request's `User-Agent` says, anonymously, roughly where the CLI runs and
+how it was installed, so we can see which platforms need work and how many
+people try the CLI with `npx` before installing it:
+
+```
+elevenlabs-cli/1.7.1 os/macos install/npx
+```
+
+`os/` is `macos`, `linux`, `windows` or `other`; `env/`, when present, is `ssh`,
+`container` or `wsl`; `install/` is read from where the binary sits (`npx`,
+`bunx`, `pnpm-dlx`, `yarn-dlx`, `npm`, `homebrew`, `scoop`, `installer` or
+`other`); `agent/` is the coding agent or editor terminal the command ran in,
+`claude-code`, `claude-desktop`, `cursor`, `codex`, `gemini-cli` or `vscode`,
+read from a variable that tool sets. `cursor` and `vscode` also cover a
+command typed in those editors' terminals. Nothing else about the machine is
+sent: no paths, hostnames or ids. `onboard` puts the same values on the
+sign-in's approval link.
+
+`onboard` also says how a sign-in ended, as a fixed word such as `created`,
+`no-key` or `clipboard-error`: `signin/<outcome>` on one request once it has
+signed in. The one retry of a sign-in that failed puts how it failed on its
+approval link, as `cli_prev` with a fixed word such as `timed-out` or
+`exchange-connect`.
+
+When `migrate openai` hands a project off to `onboard`, the step that finds a
+working key makes one more request to your account, named
+`cmd/migrate.openai`, so migrations can be counted.
+
+To turn it off, pass `--telemetry off` to any command, or set
+`ELEVENLABS_TELEMETRY=off` (or `DO_NOT_TRACK=1`) to turn it off everywhere.
+`--telemetry on` turns it back on for one command. Turning it off does not
+remove the `cmd/<command>` tag the workflow commands add, or an `--intent` you
+pass yourself.
 
 ### Output formats
 

@@ -18,8 +18,23 @@ pub struct ConversationSummaryResponseModel {
     pub start_time_unix_secs: i64,
     #[serde(default)]
     pub call_duration_secs: i64,
+    /// Total cost of the conversation in credits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<i64>,
+    /// Total fiat cost of the conversation in USD. `None` for conversations that predate fiat cost tracking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    #[serde(with = "crate::core::number_serializers::option")]
+    pub cost_fiat: Option<f64>,
+    /// Number of transcript turns with text; tool-only turns are not counted.
     #[serde(default)]
     pub message_count: i64,
+    /// Number of user transcript turns with text; tool-only turns are not counted. `null` for older conversations before this field whose transcript was deleted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_message_count: Option<i64>,
+    /// Number of agent transcript turns with text; tool-only turns are not counted. `null` for older conversations before this field whose transcript was deleted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_message_count: Option<i64>,
     pub status: ConversationSummaryResponseModelStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub termination_reason: Option<String>,
@@ -40,6 +55,12 @@ pub struct ConversationSummaryResponseModel {
     pub tool_names: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<TelephonyDirection>,
+    /// The user's phone number for a call, SMS, or WhatsApp conversation, when available. For calls, this is the inbound caller or outbound destination.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_phone_number: Option<String>,
+    /// The agent's phone number for a call, SMS, or WhatsApp conversation, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_phone_number: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(default)]
     #[serde(with = "crate::core::number_serializers::option")]
@@ -71,7 +92,11 @@ pub struct ConversationSummaryResponseModelBuilder {
     conversation_id: Option<String>,
     start_time_unix_secs: Option<i64>,
     call_duration_secs: Option<i64>,
+    cost: Option<i64>,
+    cost_fiat: Option<f64>,
     message_count: Option<i64>,
+    user_message_count: Option<i64>,
+    agent_message_count: Option<i64>,
     status: Option<ConversationSummaryResponseModelStatus>,
     termination_reason: Option<String>,
     call_successful: Option<EvaluationSuccessResult>,
@@ -82,6 +107,8 @@ pub struct ConversationSummaryResponseModelBuilder {
     conversation_initiation_source: Option<ConversationInitiationSource>,
     tool_names: Option<Vec<String>>,
     direction: Option<TelephonyDirection>,
+    user_phone_number: Option<String>,
+    agent_phone_number: Option<String>,
     rating: Option<f64>,
     sentiment_analysis: Option<ConversationSentimentAnalysis>,
     data_collection_results: Option<HashMap<String, serde_json::Value>>,
@@ -125,8 +152,28 @@ impl ConversationSummaryResponseModelBuilder {
         self
     }
 
+    pub fn cost(mut self, value: i64) -> Self {
+        self.cost = Some(value);
+        self
+    }
+
+    pub fn cost_fiat(mut self, value: f64) -> Self {
+        self.cost_fiat = Some(value);
+        self
+    }
+
     pub fn message_count(mut self, value: i64) -> Self {
         self.message_count = Some(value);
+        self
+    }
+
+    pub fn user_message_count(mut self, value: i64) -> Self {
+        self.user_message_count = Some(value);
+        self
+    }
+
+    pub fn agent_message_count(mut self, value: i64) -> Self {
+        self.agent_message_count = Some(value);
         self
     }
 
@@ -180,6 +227,16 @@ impl ConversationSummaryResponseModelBuilder {
         self
     }
 
+    pub fn user_phone_number(mut self, value: impl Into<String>) -> Self {
+        self.user_phone_number = Some(value.into());
+        self
+    }
+
+    pub fn agent_phone_number(mut self, value: impl Into<String>) -> Self {
+        self.agent_phone_number = Some(value.into());
+        self
+    }
+
     pub fn rating(mut self, value: f64) -> Self {
         self.rating = Some(value);
         self
@@ -223,7 +280,11 @@ impl ConversationSummaryResponseModelBuilder {
             conversation_id: self.conversation_id.ok_or_else(|| BuildError::missing_field("conversation_id"))?,
             start_time_unix_secs: self.start_time_unix_secs.ok_or_else(|| BuildError::missing_field("start_time_unix_secs"))?,
             call_duration_secs: self.call_duration_secs.ok_or_else(|| BuildError::missing_field("call_duration_secs"))?,
+            cost: self.cost,
+            cost_fiat: self.cost_fiat,
             message_count: self.message_count.ok_or_else(|| BuildError::missing_field("message_count"))?,
+            user_message_count: self.user_message_count,
+            agent_message_count: self.agent_message_count,
             status: self.status.ok_or_else(|| BuildError::missing_field("status"))?,
             termination_reason: self.termination_reason,
             call_successful: self.call_successful.ok_or_else(|| BuildError::missing_field("call_successful"))?,
@@ -234,6 +295,8 @@ impl ConversationSummaryResponseModelBuilder {
             conversation_initiation_source: self.conversation_initiation_source,
             tool_names: self.tool_names,
             direction: self.direction,
+            user_phone_number: self.user_phone_number,
+            agent_phone_number: self.agent_phone_number,
             rating: self.rating,
             sentiment_analysis: self.sentiment_analysis,
             data_collection_results: self.data_collection_results,

@@ -11,6 +11,9 @@ pub struct BuiltInToolsOutput {
     /// The transfer to agent tool
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer_to_agent: Option<SystemToolConfigOutput>,
+    /// The update state tool
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_state: Option<SystemToolConfigOutput>,
     /// The end call tool
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_call: Option<SystemToolConfigOutput>,
@@ -26,7 +29,7 @@ pub struct BuiltInToolsOutput {
     /// The play DTMF tool
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_keypad_touch_tone: Option<SystemToolConfigOutput>,
-    /// The voicemail detection tool
+    /// The voicemail detection tool ends the call when voicemail is detected. It can leave a spoken message before hanging up, run a saved tool after the call ends, or do both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voicemail_detection: Option<SystemToolConfigOutput>,
 }
@@ -41,6 +44,7 @@ impl BuiltInToolsOutput {
 #[non_exhaustive]
 pub struct BuiltInToolsOutputBuilder {
     transfer_to_agent: Option<SystemToolConfigOutput>,
+    update_state: Option<SystemToolConfigOutput>,
     end_call: Option<SystemToolConfigOutput>,
     language_detection: Option<SystemToolConfigOutput>,
     transfer_to_number: Option<SystemToolConfigOutput>,
@@ -52,6 +56,11 @@ pub struct BuiltInToolsOutputBuilder {
 impl BuiltInToolsOutputBuilder {
     pub fn transfer_to_agent(mut self, value: SystemToolConfigOutput) -> Self {
         self.transfer_to_agent = Some(value);
+        self
+    }
+
+    pub fn update_state(mut self, value: SystemToolConfigOutput) -> Self {
+        self.update_state = Some(value);
         self
     }
 
@@ -89,6 +98,7 @@ impl BuiltInToolsOutputBuilder {
     pub fn build(self) -> Result<BuiltInToolsOutput, BuildError> {
         Ok(BuiltInToolsOutput {
             transfer_to_agent: self.transfer_to_agent,
+            update_state: self.update_state,
             end_call: self.end_call,
             language_detection: self.language_detection,
             transfer_to_number: self.transfer_to_number,

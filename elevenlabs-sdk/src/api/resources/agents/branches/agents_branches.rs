@@ -20,7 +20,8 @@ impl BranchesClient {
     /// * `agent_id` - The id of an agent. This is returned on agent creation.
     /// * `include_archived` - Whether archived branches should be included
     /// * `limit` - How many results at most should be returned
-    /// * `include_commit_status` - Whether to compute how far each branch has diverged from main (commits_ahead/commits_behind). This walks the version DAG of every branch, so it is slow on agents with long histories and is off by default, leaving those fields null.
+    /// * `page` - Page number, starting at 1. Each page holds up to `limit` branches, and `meta.total` in the response is the number of branches across all pages.
+    /// * `include_commit_status` - Whether to compute how far each branch has diverged from its base branch: the branch it was created from, or the branch it is kept in sync with while `auto_rebase` is on (commits_ahead/commits_behind). This walks the version DAG of every branch, so it is slow on agents with long histories and is off by default, leaving those fields null.
     /// * `options` - Additional request options such as headers, timeout, etc.
     ///
     /// # Returns
@@ -46,6 +47,7 @@ impl BranchesClient {
     ///             &AgentsBranchesListQueryRequest {
     ///                 include_archived: Some(true),
     ///                 limit: Some(1),
+    ///                 page: Some(1),
     ///                 include_commit_status: Some(true),
     ///                 ..Default::default()
     ///             },
@@ -68,6 +70,7 @@ impl BranchesClient {
                 QueryBuilder::new()
                     .bool("include_archived", request.include_archived.clone())
                     .int("limit", request.limit.clone())
+                    .int("page", request.page.clone())
                     .bool(
                         "include_commit_status",
                         request.include_commit_status.clone(),
@@ -105,7 +108,7 @@ impl BranchesClient {
     ///         .branches
     ///         .create(
     ///             &"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(),
-    ///             &BodyCreateANewBranchV1ConvaiAgentsAgentIDBranchesPost {
+    ///             &BodyCreateANewBranchV1ConvaiAgentsAgentIdBranchesPost {
     ///                 parent_version_id: "parent_version_id".to_string(),
     ///                 name: "name".to_string(),
     ///                 description: "description".to_string(),
@@ -187,7 +190,7 @@ impl BranchesClient {
             .await
     }
 
-    /// Update agent branch properties such as archiving status, protection level, and auto-rebase onto main
+    /// Update agent branch properties such as name, description, archiving status, protection level, auto-rebase, and the branch it is kept in sync with
     ///
     /// # Arguments
     ///
@@ -216,7 +219,7 @@ impl BranchesClient {
     ///         .update(
     ///             &"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(),
     ///             &"agtbranch_0901k4aafjxxfxt93gd841r7tv5t".to_string(),
-    ///             &BodyUpdateAgentBranchV1ConvaiAgentsAgentIDBranchesBranchIDPatch {
+    ///             &BodyUpdateAgentBranchV1ConvaiAgentsAgentIdBranchesBranchIdPatch {
     ///                 ..Default::default()
     ///             },
     ///             None,
@@ -242,14 +245,15 @@ impl BranchesClient {
             .await
     }
 
-    /// Returns the result of merging the source branch into the target branch without performing the merge. Useful for showing an accurate diff before confirming.
+    /// Returns the result of merging the source branch into the target branch without performing the merge. When `conflicts` is not empty, the merge itself is rejected unless `conflict_resolutions` settles every conflict or `force` is set; until then the returned configuration shows one side of each conflict only as a placeholder.
     ///
     /// # Arguments
     ///
     /// * `agent_id` - The id of an agent. This is returned on agent creation.
     /// * `source_branch_id` - Unique identifier for the source branch to merge from.
     /// * `target_branch_id` - The ID of the target branch to merge into.
-    /// * `force` - When true, source branch changes always win conflicts regardless of timestamps
+    /// * `force` - When true, the preview keeps the source branch's value for every conflict, as a merge with `force` does. Without it, a merge with conflicts needs `conflict_resolutions`.
+    /// * `include_procedure_generated_workflow_elements` - Whether to include the workflow nodes and edges generated from structured procedures. When false, the workflow contains only authored elements.
     /// * `options` - Additional request options such as headers, timeout, etc.
     ///
     /// # Returns
@@ -276,6 +280,7 @@ impl BranchesClient {
     ///             &PreviewMergeQueryRequest {
     ///                 target_branch_id: "agtbrch_8901k4t9z5defmb8vh3e9361y7nj".to_string(),
     ///                 force: Some(true),
+    ///                 include_procedure_generated_workflow_elements: Some(true),
     ///             },
     ///             None,
     ///         )
@@ -300,13 +305,19 @@ impl BranchesClient {
                 QueryBuilder::new()
                     .string("target_branch_id", request.target_branch_id.clone())
                     .bool("force", request.force.clone())
+                    .bool(
+                        "include_procedure_generated_workflow_elements",
+                        request
+                            .include_procedure_generated_workflow_elements
+                            .clone(),
+                    )
                     .build(),
                 options,
             )
             .await
     }
 
-    /// Merge a branch into a target branch
+    /// Merge a branch into a target branch. If both branches changed the same field, the merge returns 409 unless `conflict_resolutions` settles every conflict the merge preview reports, or `force` is set.
     ///
     /// # Arguments
     ///
@@ -330,10 +341,13 @@ impl BranchesClient {
     ///         ..Default::default()
     ///     };
     ///     let client = ElevenlabsClient::new(config).expect("Failed to build client");
-    ///     client.agents.branches.merge(&"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(), &"agtbrch_8901k4t9z5defmb8vh3e9361y7nj".to_string(), &BodyMergeABranchIntoATargetBranchV1ConvaiAgentsAgentIDBranchesSourceBranchIDMergePost {
+    ///     client.agents.branches.merge(&"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(), &"agtbrch_8901k4t9z5defmb8vh3e9361y7nj".to_string(), &BodyMergeABranchIntoATargetBranchV1ConvaiAgentsAgentIdBranchesSourceBranchIdMergePost {
     ///         target_branch_id: "agtbrch_8901k4t9z5defmb8vh3e9361y7nj".to_string(),
     ///         archive_source_branch: None,
-    ///         force: None
+    ///         force: None,
+    ///         conflict_resolutions: None,
+    ///         source_tip_id: None,
+    ///         target_tip_id: None
     ///     }, None).await;
     /// }
     /// ```
@@ -360,12 +374,14 @@ impl BranchesClient {
             .await
     }
 
-    /// Returns the result of rebasing the branch onto main without performing the rebase. Useful for showing an accurate diff before confirming.
+    /// Returns the result of pulling changes from a source branch (defaults to main) into the given branch without performing it. When `conflicts` is not empty, the rebase itself is rejected unless `conflict_resolutions` settles every conflict; until then the returned configuration keeps the given branch's side of each conflict.
     ///
     /// # Arguments
     ///
     /// * `agent_id` - The id of an agent. This is returned on agent creation.
     /// * `branch_id` - Unique identifier for the source branch to merge from.
+    /// * `source_branch_id` - The ID of the branch to pull changes from. Defaults to the agent's main branch.
+    /// * `include_procedure_generated_workflow_elements` - Whether to include the workflow nodes and edges generated from structured procedures. When false, the workflow contains only authored elements.
     /// * `options` - Additional request options such as headers, timeout, etc.
     ///
     /// # Returns
@@ -389,6 +405,11 @@ impl BranchesClient {
     ///         .preview_rebase(
     ///             &"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(),
     ///             &"agtbrch_8901k4t9z5defmb8vh3e9361y7nj".to_string(),
+    ///             &PreviewRebaseQueryRequest {
+    ///                 source_branch_id: Some("source_branch_id".to_string()),
+    ///                 include_procedure_generated_workflow_elements: Some(true),
+    ///                 ..Default::default()
+    ///             },
     ///             None,
     ///         )
     ///         .await;
@@ -398,6 +419,7 @@ impl BranchesClient {
         &self,
         agent_id: &str,
         branch_id: &str,
+        request: &PreviewRebaseQueryRequest,
         options: Option<RequestOptions>,
     ) -> Result<MergePreviewResponseModel, ApiError> {
         self.http_client
@@ -408,18 +430,27 @@ impl BranchesClient {
                     agent_id, branch_id
                 ),
                 None,
-                None,
+                QueryBuilder::new()
+                    .string("source_branch_id", request.source_branch_id.clone())
+                    .bool(
+                        "include_procedure_generated_workflow_elements",
+                        request
+                            .include_procedure_generated_workflow_elements
+                            .clone(),
+                    )
+                    .build(),
                 options,
             )
             .await
     }
 
-    /// Rebase a branch onto the latest main branch, incorporating main's changes while preserving the branch's own changes.
+    /// Pull changes from a source branch (defaults to main) into this branch as a new version. If both branches changed the same field, the rebase returns 409 unless `conflict_resolutions` settles every conflict the rebase preview reports. Callers with only propose access can pull into their own branch from its parent branch (their default source).
     ///
     /// # Arguments
     ///
     /// * `agent_id` - The id of an agent. This is returned on agent creation.
     /// * `branch_id` - Unique identifier for the source branch to merge from.
+    /// * `source_branch_id` - The ID of the branch to pull changes from. Defaults to the agent's main branch.
     /// * `options` - Additional request options such as headers, timeout, etc.
     ///
     /// # Returns
@@ -443,6 +474,10 @@ impl BranchesClient {
     ///         .rebase(
     ///             &"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(),
     ///             &"agtbrch_8901k4t9z5defmb8vh3e9361y7nj".to_string(),
+    ///             &BodyRebaseABranchOntoMainV1ConvaiAgentsAgentIdBranchesBranchIdRebasePost {
+    ///                 source_branch_id: Some("source_branch_id".to_string()),
+    ///                 ..Default::default()
+    ///             },
     ///             None,
     ///         )
     ///         .await;
@@ -452,6 +487,7 @@ impl BranchesClient {
         &self,
         agent_id: &str,
         branch_id: &str,
+        request: &BodyRebaseABranchOntoMainV1ConvaiAgentsAgentIdBranchesBranchIdRebasePost,
         options: Option<RequestOptions>,
     ) -> Result<serde_json::Value, ApiError> {
         self.http_client
@@ -461,7 +497,68 @@ impl BranchesClient {
                     "v1/convai/agents/{}/branches/{}/rebase",
                     agent_id, branch_id
                 ),
-                None,
+                Some(serde_json::to_value(request).map_err(ApiError::Serialization)?),
+                QueryBuilder::new()
+                    .string("source_branch_id", request.source_branch_id.clone())
+                    .build(),
+                options,
+            )
+            .await
+    }
+
+    /// Commit a new version on the branch with the content of an earlier version of the agent. The request fails with 409 if the branch tip is no longer `expected_tip_version_id`.
+    ///
+    /// # Arguments
+    ///
+    /// * `agent_id` - The id of an agent. This is returned on agent creation.
+    /// * `branch_id` - Unique identifier for the branch.
+    /// * `options` - Additional request options such as headers, timeout, etc.
+    ///
+    /// # Returns
+    ///
+    /// JSON response from the API
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use elevenlabs_sdk::prelude::*;
+    ///
+    /// #[tokio::main]
+    /// async fn main() {
+    ///     let config = ClientConfig {
+    ///         ..Default::default()
+    ///     };
+    ///     let client = ElevenlabsClient::new(config).expect("Failed to build client");
+    ///     client
+    ///         .agents
+    ///         .branches
+    ///         .revert(
+    ///             &"agent_3701k3ttaq12ewp8b7qv5rfyszkz".to_string(),
+    ///             &"agtbrch_8901k4t9z5defmb8vh3e9361y7nj".to_string(),
+    ///             &BodyRevertABranchToAVersionV1ConvaiAgentsAgentIdBranchesBranchIdRevertPost {
+    ///                 version_id: "agtvrsn_0901k4aafjxxfxt93gd841r7tv5t".to_string(),
+    ///                 expected_tip_version_id: "agtvrsn_0901k4aafjxxfxt93gd841r7tv5t".to_string(),
+    ///             },
+    ///             None,
+    ///         )
+    ///         .await;
+    /// }
+    /// ```
+    pub async fn revert(
+        &self,
+        agent_id: &str,
+        branch_id: &str,
+        request: &BodyRevertABranchToAVersionV1ConvaiAgentsAgentIdBranchesBranchIdRevertPost,
+        options: Option<RequestOptions>,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.http_client
+            .execute_request(
+                Method::POST,
+                &format!(
+                    "v1/convai/agents/{}/branches/{}/revert",
+                    agent_id, branch_id
+                ),
+                Some(serde_json::to_value(request).map_err(ApiError::Serialization)?),
                 None,
                 options,
             )

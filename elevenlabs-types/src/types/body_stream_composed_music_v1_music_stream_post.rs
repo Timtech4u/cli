@@ -2,7 +2,7 @@ pub use crate::prelude::*;
 #[allow(unused_imports)]
 use super::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct BodyStreamComposedMusicV1MusicStreamPost {
     /// A simple text prompt to generate a song from. Cannot be used in conjunction with `composition_plan`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -25,12 +25,20 @@ pub struct BodyStreamComposedMusicV1MusicStreamPost {
     /// The ID of the finetune to use for the generation
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finetune_id: Option<String>,
+    /// How strongly the finetune influences the generation. Defaults to 1.0 (full strength). Lower values soften the influence of the finetune, leaving more room for prompt-level steering. Only meaningful when `finetune_id` is also provided.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    #[serde(with = "crate::core::number_serializers::option")]
+    pub finetune_strength: Option<f64>,
     /// Whether to store the generated song for inpainting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store_for_inpainting: Option<bool>,
     /// Output format of the generated audio. Formatted as codec_sample_rate_bitrate. Use "auto" (the default) to let the API pick the best format for the selected model: mp3_44100_128 for v1 models and mp3_48000_192 for v2 models.
     #[serde(skip)]
     pub output_format: Option<MusicStreamRequestOutputFormat>,
+    /// When enable_logging is set to false zero retention mode will be used for the request. Zero retention mode may only be used by enterprise customers.
+    #[serde(skip)]
+    pub enable_logging: Option<bool>,
 }
 
 impl BodyStreamComposedMusicV1MusicStreamPost {
@@ -49,8 +57,10 @@ pub struct BodyStreamComposedMusicV1MusicStreamPostBuilder {
     seed: Option<i64>,
     force_instrumental: Option<bool>,
     finetune_id: Option<String>,
+    finetune_strength: Option<f64>,
     store_for_inpainting: Option<bool>,
     output_format: Option<MusicStreamRequestOutputFormat>,
+    enable_logging: Option<bool>,
 }
 
 impl BodyStreamComposedMusicV1MusicStreamPostBuilder {
@@ -89,6 +99,11 @@ impl BodyStreamComposedMusicV1MusicStreamPostBuilder {
         self
     }
 
+    pub fn finetune_strength(mut self, value: f64) -> Self {
+        self.finetune_strength = Some(value);
+        self
+    }
+
     pub fn store_for_inpainting(mut self, value: bool) -> Self {
         self.store_for_inpainting = Some(value);
         self
@@ -96,6 +111,11 @@ impl BodyStreamComposedMusicV1MusicStreamPostBuilder {
 
     pub fn output_format(mut self, value: MusicStreamRequestOutputFormat) -> Self {
         self.output_format = Some(value);
+        self
+    }
+
+    pub fn enable_logging(mut self, value: bool) -> Self {
+        self.enable_logging = Some(value);
         self
     }
 
@@ -109,8 +129,10 @@ impl BodyStreamComposedMusicV1MusicStreamPostBuilder {
             seed: self.seed,
             force_instrumental: self.force_instrumental,
             finetune_id: self.finetune_id,
+            finetune_strength: self.finetune_strength,
             store_for_inpainting: self.store_for_inpainting,
             output_format: self.output_format,
+            enable_logging: self.enable_logging,
         })
     }
 }

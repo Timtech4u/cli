@@ -9,15 +9,31 @@ pub enum ReceiveTranscription {
 
         PartialTranscriptPayload(PartialTranscriptPayload),
 
+        EagerEndOfTurn(EagerEndOfTurn),
+
+        TurnResumed(TurnResumed),
+
         CommittedTranscriptPayload(CommittedTranscriptPayload),
+
+        DiarizedTranscript(DiarizedTranscript),
+
+        SpeakersMerged(SpeakersMerged),
+
+        SpeakerNames(SpeakerNames),
 
         CommittedTranscriptWithTimestampsPayload(CommittedTranscriptWithTimestampsPayload),
 
         CommittedTranscriptEntitiesPayload(CommittedTranscriptEntitiesPayload),
 
+        RedactedTranscript(RedactedTranscript),
+
         EditedTranscript(EditedTranscript),
 
         ScribeWarning(ScribeWarning),
+
+        KeytermsUpdated(KeytermsUpdated),
+
+        KeytermsUpdateRejected(KeytermsUpdateRejected),
 
         ScribeErrorPayload(ScribeErrorPayload),
 
@@ -57,8 +73,28 @@ impl ReceiveTranscription {
         matches!(self, Self::PartialTranscriptPayload(_))
     }
 
+    pub fn is_eager_end_of_turn(&self) -> bool {
+        matches!(self, Self::EagerEndOfTurn(_))
+    }
+
+    pub fn is_turn_resumed(&self) -> bool {
+        matches!(self, Self::TurnResumed(_))
+    }
+
     pub fn is_committed_transcript_payload(&self) -> bool {
         matches!(self, Self::CommittedTranscriptPayload(_))
+    }
+
+    pub fn is_diarized_transcript(&self) -> bool {
+        matches!(self, Self::DiarizedTranscript(_))
+    }
+
+    pub fn is_speakers_merged(&self) -> bool {
+        matches!(self, Self::SpeakersMerged(_))
+    }
+
+    pub fn is_speaker_names(&self) -> bool {
+        matches!(self, Self::SpeakerNames(_))
     }
 
     pub fn is_committed_transcript_with_timestamps_payload(&self) -> bool {
@@ -69,12 +105,24 @@ impl ReceiveTranscription {
         matches!(self, Self::CommittedTranscriptEntitiesPayload(_))
     }
 
+    pub fn is_redacted_transcript(&self) -> bool {
+        matches!(self, Self::RedactedTranscript(_))
+    }
+
     pub fn is_edited_transcript(&self) -> bool {
         matches!(self, Self::EditedTranscript(_))
     }
 
     pub fn is_scribe_warning(&self) -> bool {
         matches!(self, Self::ScribeWarning(_))
+    }
+
+    pub fn is_keyterms_updated(&self) -> bool {
+        matches!(self, Self::KeytermsUpdated(_))
+    }
+
+    pub fn is_keyterms_update_rejected(&self) -> bool {
+        matches!(self, Self::KeytermsUpdateRejected(_))
     }
 
     pub fn is_scribe_error_payload(&self) -> bool {
@@ -162,6 +210,34 @@ impl ReceiveTranscription {
                 }
     }
 
+    pub fn as_eager_end_of_turn(&self) -> Option<&EagerEndOfTurn> {
+        match self {
+                    Self::EagerEndOfTurn(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn into_eager_end_of_turn(self) -> Option<EagerEndOfTurn> {
+        match self {
+                    Self::EagerEndOfTurn(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn as_turn_resumed(&self) -> Option<&TurnResumed> {
+        match self {
+                    Self::TurnResumed(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn into_turn_resumed(self) -> Option<TurnResumed> {
+        match self {
+                    Self::TurnResumed(value) => Some(value),
+                    _ => None,
+                }
+    }
+
     pub fn as_committed_transcript_payload(&self) -> Option<&CommittedTranscriptPayload> {
         match self {
                     Self::CommittedTranscriptPayload(value) => Some(value),
@@ -172,6 +248,48 @@ impl ReceiveTranscription {
     pub fn into_committed_transcript_payload(self) -> Option<CommittedTranscriptPayload> {
         match self {
                     Self::CommittedTranscriptPayload(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn as_diarized_transcript(&self) -> Option<&DiarizedTranscript> {
+        match self {
+                    Self::DiarizedTranscript(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn into_diarized_transcript(self) -> Option<DiarizedTranscript> {
+        match self {
+                    Self::DiarizedTranscript(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn as_speakers_merged(&self) -> Option<&SpeakersMerged> {
+        match self {
+                    Self::SpeakersMerged(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn into_speakers_merged(self) -> Option<SpeakersMerged> {
+        match self {
+                    Self::SpeakersMerged(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn as_speaker_names(&self) -> Option<&SpeakerNames> {
+        match self {
+                    Self::SpeakerNames(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn into_speaker_names(self) -> Option<SpeakerNames> {
+        match self {
+                    Self::SpeakerNames(value) => Some(value),
                     _ => None,
                 }
     }
@@ -204,6 +322,20 @@ impl ReceiveTranscription {
                 }
     }
 
+    pub fn as_redacted_transcript(&self) -> Option<&RedactedTranscript> {
+        match self {
+                    Self::RedactedTranscript(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn into_redacted_transcript(self) -> Option<RedactedTranscript> {
+        match self {
+                    Self::RedactedTranscript(value) => Some(value),
+                    _ => None,
+                }
+    }
+
     pub fn as_edited_transcript(&self) -> Option<&EditedTranscript> {
         match self {
                     Self::EditedTranscript(value) => Some(value),
@@ -228,6 +360,34 @@ impl ReceiveTranscription {
     pub fn into_scribe_warning(self) -> Option<ScribeWarning> {
         match self {
                     Self::ScribeWarning(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn as_keyterms_updated(&self) -> Option<&KeytermsUpdated> {
+        match self {
+                    Self::KeytermsUpdated(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn into_keyterms_updated(self) -> Option<KeytermsUpdated> {
+        match self {
+                    Self::KeytermsUpdated(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn as_keyterms_update_rejected(&self) -> Option<&KeytermsUpdateRejected> {
+        match self {
+                    Self::KeytermsUpdateRejected(value) => Some(value),
+                    _ => None,
+                }
+    }
+
+    pub fn into_keyterms_update_rejected(self) -> Option<KeytermsUpdateRejected> {
+        match self {
+                    Self::KeytermsUpdateRejected(value) => Some(value),
                     _ => None,
                 }
     }
@@ -434,11 +594,19 @@ impl fmt::Display for ReceiveTranscription {
         match self {
             Self::SessionStartedPayload(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
             Self::PartialTranscriptPayload(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
+            Self::EagerEndOfTurn(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
+            Self::TurnResumed(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
             Self::CommittedTranscriptPayload(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
+            Self::DiarizedTranscript(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
+            Self::SpeakersMerged(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
+            Self::SpeakerNames(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
             Self::CommittedTranscriptWithTimestampsPayload(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
             Self::CommittedTranscriptEntitiesPayload(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
+            Self::RedactedTranscript(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
             Self::EditedTranscript(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
             Self::ScribeWarning(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
+            Self::KeytermsUpdated(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
+            Self::KeytermsUpdateRejected(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
             Self::ScribeErrorPayload(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
             Self::ScribeAuthErrorPayload(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),
             Self::ScribeQuotaExceededErrorPayload(value) => write!(f, "{}", serde_json::to_string(value).unwrap_or_else(|_| format!("{:?}", value))),

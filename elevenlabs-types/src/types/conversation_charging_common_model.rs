@@ -10,12 +10,15 @@ pub struct ConversationChargingCommonModel {
     pub is_burst: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    /// Per-model LLM token usage and USD price for the conversation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llm_usage: Option<LlmCategoryUsage>,
+    /// Total LLM price in USD. Equals the sum of the prices in `llm_usage.initiated_generation`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(default)]
     #[serde(with = "crate::core::number_serializers::option")]
     pub llm_price: Option<f64>,
+    /// Credits charged for LLM usage.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llm_charge: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,6 +45,9 @@ pub struct ConversationChargingCommonModel {
     pub asr_usage: Option<ConversationAsrUsageModel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analysis: Option<AnalysisCharging>,
+    /// Credits charged as the voice owner fee for the custom rate voices this conversation used. It is not included in `cost`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_surcharge_charge: Option<i64>,
 }
 
 impl ConversationChargingCommonModel {
@@ -68,6 +74,7 @@ pub struct ConversationChargingCommonModelBuilder {
     tts_usage: Option<ConversationTtsUsageModel>,
     asr_usage: Option<ConversationAsrUsageModel>,
     analysis: Option<AnalysisCharging>,
+    voice_surcharge_charge: Option<i64>,
 }
 
 impl ConversationChargingCommonModelBuilder {
@@ -146,6 +153,11 @@ impl ConversationChargingCommonModelBuilder {
         self
     }
 
+    pub fn voice_surcharge_charge(mut self, value: i64) -> Self {
+        self.voice_surcharge_charge = Some(value);
+        self
+    }
+
     /// Consumes the builder and constructs a [`ConversationChargingCommonModel`].
     pub fn build(self) -> Result<ConversationChargingCommonModel, BuildError> {
         Ok(ConversationChargingCommonModel {
@@ -164,6 +176,7 @@ impl ConversationChargingCommonModelBuilder {
             tts_usage: self.tts_usage,
             asr_usage: self.asr_usage,
             analysis: self.analysis,
+            voice_surcharge_charge: self.voice_surcharge_charge,
         })
     }
 }

@@ -11,12 +11,14 @@ pub mod resources;
 
 pub use resources::{
     AgentsClient, ApiClient, AssetsClient, AudioEffectsClient, AudioIsolationClient,
-    AudioNativeClient, DubbingClient, EnvironmentVariablesClient, FlowsClient,
-    ForcedAlignmentClient, HistoryClient, ModelsClient, MusicClient, ProductionsClient,
-    PronunciationDictionariesClient, SamplesClient, ServiceAccountsClient, SpeechEngineClient,
-    SpeechToSpeechClient, SpeechToTextClient, StudioClient, TextToDialogueClient,
-    TextToSoundEffectsClient, TextToSpeechClient, TextToVoiceClient, TokensClient, UsageClient,
-    UserClient, VoicesClient, WebhooksClient, WorkspaceClient, WorkspacesClient,
+    AudioNativeClient, ContentProvenanceClient, CustomerSupportClient, DubbingClient,
+    EnvironmentVariablesClient, EnvironmentsClient, FlowsClient, ForcedAlignmentClient,
+    HistoryClient, LipsyncClient, ModelsClient, MusicClient, ProductionsClient,
+    PronunciationDictionariesClient, ReceptionClient, SamplesClient, ServiceAccountsClient,
+    SpeechEngineClient, SpeechToSpeechClient, SpeechToTextClient, StudioClient,
+    TextToDialogueClient, TextToSoundEffectsClient, TextToSpeechClient, TextToVoiceClient,
+    TokensClient, UsageClient, UserClient, VoicesClient, WebhooksClient, WorkspaceClient,
+    WorkspacesClient2,
 };
 
 pub use elevenlabs_types::*;

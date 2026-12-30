@@ -118,6 +118,9 @@ pub struct WidgetConfig {
     /// Whether the widget can be dismissed by the user
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dismissible: Option<bool>,
+    /// Whether the launcher starts as just the agent's logo: never, on screens under 768px wide, or always
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_collapsed: Option<WidgetStartCollapsed>,
     /// Whether to show agent working/done/error status during tool use
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_agent_status: Option<bool>,
@@ -142,6 +145,15 @@ pub struct WidgetConfig {
     /// Whether to ask the user to confirm before ending a chat or call
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_confirmation_enabled: Option<bool>,
+    /// Whether the widget opens fullscreen on mobile
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mobile_fullscreen: Option<bool>,
+    /// Whether voice call transcripts are revealed as the agent speaks
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript_speech_sync_enabled: Option<bool>,
+    /// Whether the widget floats over a corner of the page or opens as a full-height side panel
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<WidgetLayout>,
     /// Whether to show the language selector
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language_selector: Option<bool>,
@@ -203,6 +215,7 @@ pub struct WidgetConfigBuilder {
     default_expanded: Option<bool>,
     always_expanded: Option<bool>,
     dismissible: Option<bool>,
+    start_collapsed: Option<WidgetStartCollapsed>,
     show_agent_status: Option<bool>,
     show_conversation_id: Option<bool>,
     strip_audio_tags: Option<bool>,
@@ -211,6 +224,9 @@ pub struct WidgetConfigBuilder {
     styles: Option<WidgetStyles>,
     show_resize_button: Option<bool>,
     end_confirmation_enabled: Option<bool>,
+    mobile_fullscreen: Option<bool>,
+    transcript_speech_sync_enabled: Option<bool>,
+    layout: Option<WidgetLayout>,
     language_selector: Option<bool>,
     supports_text_only: Option<bool>,
     custom_avatar_path: Option<String>,
@@ -408,6 +424,11 @@ impl WidgetConfigBuilder {
         self
     }
 
+    pub fn start_collapsed(mut self, value: WidgetStartCollapsed) -> Self {
+        self.start_collapsed = Some(value);
+        self
+    }
+
     pub fn show_agent_status(mut self, value: bool) -> Self {
         self.show_agent_status = Some(value);
         self
@@ -445,6 +466,21 @@ impl WidgetConfigBuilder {
 
     pub fn end_confirmation_enabled(mut self, value: bool) -> Self {
         self.end_confirmation_enabled = Some(value);
+        self
+    }
+
+    pub fn mobile_fullscreen(mut self, value: bool) -> Self {
+        self.mobile_fullscreen = Some(value);
+        self
+    }
+
+    pub fn transcript_speech_sync_enabled(mut self, value: bool) -> Self {
+        self.transcript_speech_sync_enabled = Some(value);
+        self
+    }
+
+    pub fn layout(mut self, value: WidgetLayout) -> Self {
+        self.layout = Some(value);
         self
     }
 
@@ -509,6 +545,7 @@ impl WidgetConfigBuilder {
             default_expanded: self.default_expanded,
             always_expanded: self.always_expanded,
             dismissible: self.dismissible,
+            start_collapsed: self.start_collapsed,
             show_agent_status: self.show_agent_status,
             show_conversation_id: self.show_conversation_id,
             strip_audio_tags: self.strip_audio_tags,
@@ -517,6 +554,9 @@ impl WidgetConfigBuilder {
             styles: self.styles,
             show_resize_button: self.show_resize_button,
             end_confirmation_enabled: self.end_confirmation_enabled,
+            mobile_fullscreen: self.mobile_fullscreen,
+            transcript_speech_sync_enabled: self.transcript_speech_sync_enabled,
+            layout: self.layout,
             language_selector: self.language_selector,
             supports_text_only: self.supports_text_only,
             custom_avatar_path: self.custom_avatar_path,

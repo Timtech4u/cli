@@ -22,6 +22,9 @@ pub struct AgentBranchSummary {
     pub protection_status: Option<BranchProtectionStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_rebase: Option<bool>,
+    /// Set while the branch is kept in sync with another branch: automatically (`auto_rebase`), or with a chosen branch other than main. Null otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_status: Option<BranchSyncStatus>,
     /// Access information for the branch
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_info: Option<ResourceAccessInfo>,
@@ -33,6 +36,9 @@ pub struct AgentBranchSummary {
     /// ID of the parent branch
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_branch_id: Option<String>,
+    /// ID of the branch `commits_ahead` and `commits_behind` compare against: the branch it was created from, or the branch it is kept in sync with while `auto_rebase` is on (main when that branch is archived). Null for main itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_branch_id: Option<String>,
     /// Whether a draft exists for the branch
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_exists: Option<bool>,
@@ -46,10 +52,10 @@ pub struct AgentBranchSummary {
     #[serde(rename = "calls_7d")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calls7d: Option<i64>,
-    /// Number of commits on this branch not yet on main, relative to their common ancestor. Null if it could not be computed (e.g. no common ancestor, or the branch history exceeds the comparison budget).
+    /// Number of commits on this branch not yet on its base branch: the branch it was created from, or the branch it is kept in sync with while `auto_rebase` is on (main when that branch is archived). Relative to their common ancestor. Null if it could not be computed (e.g. no common ancestor, or the branch history exceeds the comparison budget).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commits_ahead: Option<i64>,
-    /// Number of commits on main not yet incorporated into this branch, relative to their common ancestor. Null if it could not be computed (e.g. no common ancestor, or the branch history exceeds the comparison budget).
+    /// Number of commits on its base branch not yet incorporated into this branch. The base branch is the branch it was created from, or the branch it is kept in sync with while `auto_rebase` is on (main when that branch is archived). Relative to their common ancestor. Null if it could not be computed (e.g. no common ancestor, or the branch history exceeds the comparison budget).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commits_behind: Option<i64>,
     /// ID of the branch this branch's tip version was merged into, if any
@@ -75,9 +81,11 @@ pub struct AgentBranchSummaryBuilder {
     is_archived: Option<bool>,
     protection_status: Option<BranchProtectionStatus>,
     auto_rebase: Option<bool>,
+    sync_status: Option<BranchSyncStatus>,
     access_info: Option<ResourceAccessInfo>,
     current_live_percentage: Option<f64>,
     parent_branch_id: Option<String>,
+    base_branch_id: Option<String>,
     draft_exists: Option<bool>,
     draft_created_at: Option<i64>,
     draft_is_behind_tip: Option<bool>,
@@ -133,6 +141,11 @@ impl AgentBranchSummaryBuilder {
         self
     }
 
+    pub fn sync_status(mut self, value: BranchSyncStatus) -> Self {
+        self.sync_status = Some(value);
+        self
+    }
+
     pub fn access_info(mut self, value: ResourceAccessInfo) -> Self {
         self.access_info = Some(value);
         self
@@ -145,6 +158,11 @@ impl AgentBranchSummaryBuilder {
 
     pub fn parent_branch_id(mut self, value: impl Into<String>) -> Self {
         self.parent_branch_id = Some(value.into());
+        self
+    }
+
+    pub fn base_branch_id(mut self, value: impl Into<String>) -> Self {
+        self.base_branch_id = Some(value.into());
         self
     }
 
@@ -203,9 +221,11 @@ impl AgentBranchSummaryBuilder {
             is_archived: self.is_archived.ok_or_else(|| BuildError::missing_field("is_archived"))?,
             protection_status: self.protection_status,
             auto_rebase: self.auto_rebase,
+            sync_status: self.sync_status,
             access_info: self.access_info,
             current_live_percentage: self.current_live_percentage,
             parent_branch_id: self.parent_branch_id,
+            base_branch_id: self.base_branch_id,
             draft_exists: self.draft_exists,
             draft_created_at: self.draft_created_at,
             draft_is_behind_tip: self.draft_is_behind_tip,

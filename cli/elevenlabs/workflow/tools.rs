@@ -48,12 +48,6 @@ fn require_tools() -> Result<project::ToolsConfig, CliError> {
     project::load_tools()
 }
 
-fn tool_name_from_config(config_path: &str) -> Option<String> {
-    project::read_value_in_project(config_path)
-        .ok()
-        .and_then(|v| v.get("name").and_then(Value::as_str).map(String::from))
-}
-
 /// Extract a tool id from a create/get/list item, tolerating `id`,
 /// `tool_id`, and `toolId` spellings.
 fn tool_id_of(value: &Value) -> Option<String> {
@@ -159,7 +153,7 @@ fn handle_add(args: AddArgs, ctx: &AppContext) -> Result<(), CliError> {
             .display()
             .to_string(),
     };
-    project::write_json_in_project(&config_path, &config)?;
+    project::write_config_in_project(&config_path, &config)?;
     println!("Created config file: {config_path}");
 
     registry.tools.push(project::ToolDefinition {
@@ -200,7 +194,7 @@ fn handle_delete(args: DeleteArgs, ctx: &AppContext) -> Result<(), CliError> {
         }
         println!("\nFound {} tool(s) to delete:", registry.tools.len());
         for (i, tool) in registry.tools.iter().enumerate() {
-            let name = tool_name_from_config(&tool.config)
+            let name = project::config_name(&tool.config)
                 .or_else(|| tool.id.clone())
                 .unwrap_or_else(|| "Unknown".to_string());
             println!(
@@ -220,7 +214,7 @@ fn handle_delete(args: DeleteArgs, ctx: &AppContext) -> Result<(), CliError> {
         }
         println!("\nDeleting tools...\n");
         for tool in &registry.tools {
-            let name = tool_name_from_config(&tool.config)
+            let name = project::config_name(&tool.config)
                 .or_else(|| tool.id.clone())
                 .unwrap_or_else(|| "Unknown".to_string());
             println!(
@@ -258,7 +252,7 @@ fn handle_delete(args: DeleteArgs, ctx: &AppContext) -> Result<(), CliError> {
             ))
         })?;
     let removed = registry.tools.remove(index);
-    let name = tool_name_from_config(&removed.config).unwrap_or_else(|| tool_id.clone());
+    let name = project::config_name(&removed.config).unwrap_or_else(|| tool_id.clone());
 
     println!("Deleting tool '{name}' (ID: {tool_id})...");
     println!("Deleting from ElevenLabs...");
@@ -330,6 +324,7 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
 
     println!("Pushing {} tool(s) to ElevenLabs...", indices.len());
     let mut changes_made = false;
+    let mut failed: usize = 0;
 
     for idx in indices {
         let config_path = registry.tools[idx].config.clone();
@@ -347,6 +342,7 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
             Ok(v) => v,
             Err(e) => {
                 println!("Error reading config from {config_path}: {e}");
+                failed += 1;
                 continue;
             }
         };
@@ -371,11 +367,17 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
                         registry.tools[idx].id = Some(new_id);
                         changes_made = true;
                     }
-                    None => println!(
-                        "Error: no tool ID in the API response for {name}; not saving to tools.json"
-                    ),
+                    None => {
+                        println!(
+                            "Error: no tool ID in the API response for {name}; not saving to tools.json"
+                        );
+                        failed += 1;
+                    }
                 },
-                Err(e) => println!("Error processing {name}: {e}"),
+                Err(e) => {
+                    println!("Error processing {name}: {e}");
+                    failed += 1;
+                }
             },
             Some(id) => match api::update_tool(ctx, id, &tool_config) {
                 Ok(response) => {
@@ -383,13 +385,21 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
                     verify::verify_tool_push(&name, &tool_config, &response);
                     changes_made = true;
                 }
-                Err(e) => println!("Error processing {name}: {e}"),
+                Err(e) => {
+                    println!("Error processing {name}: {e}");
+                    failed += 1;
+                }
             },
         }
     }
 
     if changes_made {
         project::save_tools(&registry)?;
+    }
+    if failed > 0 {
+        return Err(CliError::Validation(format!(
+            "{failed} resource(s) could not be pushed; see the errors above"
+        )));
     }
     Ok(())
 }
@@ -525,6 +535,8 @@ fn handle_pull(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
     }
 
     let mut processed = 0;
+    // Configs that couldn't be written; the rest are still registered.
+    let mut failed = 0;
     for (action, id, name, existing_idx) in &plan {
         if *action == PullAction::Skip {
             println!("⊘ Skipping '{name}' (already exists, use --update to overwrite)");
@@ -567,14 +579,22 @@ fn handle_pull(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
         match existing_idx {
             Some(i) => {
                 let cfg_path = registry.tools[*i].config.clone();
-                project::write_json_in_project(&cfg_path, &tool_config)?;
+                if let Err(e) = project::write_config_in_project(&cfg_path, &tool_config) {
+                    println!("  ✗ Error saving '{name}': {e}");
+                    failed += 1;
+                    continue;
+                }
                 println!("  ✓ Updated '{name}' (config: {cfg_path})");
             }
             None => {
                 let cfg_path = project::generate_unique_filename(&output_dir, name, ".json")
                     .display()
                     .to_string();
-                project::write_json_in_project(&cfg_path, &tool_config)?;
+                if let Err(e) = project::write_config_in_project(&cfg_path, &tool_config) {
+                    println!("  ✗ Error saving '{name}': {e}");
+                    failed += 1;
+                    continue;
+                }
                 registry.tools.push(project::ToolDefinition {
                     tool_type: tool_type.clone(),
                     config: cfg_path.clone(),
@@ -600,6 +620,11 @@ fn handle_pull(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
                 "You can now edit the config files in '{output_dir}/' and use them in your agents"
             );
         }
+    }
+    if failed > 0 {
+        return Err(CliError::Validation(format!(
+            "{failed} tool config(s) could not be saved; see the errors above"
+        )));
     }
     Ok(())
 }

@@ -49,7 +49,7 @@ impl SpeechToSpeechClient {
     ///         .speech_to_speech
     ///         .convert(
     ///             &"JBFqnCBsd6RMkjVDRZzb".to_string(),
-    ///             &ConvertRequest {
+    ///             &ConvertRequest2 {
     ///                 output_format: Some(SpeechToSpeechConvertRequestOutputFormat::Mp344100128),
     ///                 audio: b"test file content".to_vec(),
     ///                 model_id: Some("eleven_multilingual_sts_v2".to_string()),
@@ -57,6 +57,12 @@ impl SpeechToSpeechClient {
     ///                 seed: None,
     ///                 remove_background_noise: None,
     ///                 file_format: None,
+    ///                 voice_changer_mode: None,
+    ///                 pitch_shift_semitones: None,
+    ///                 accent_strength: None,
+    ///                 melody_strength: None,
+    ///                 cadence_strength: None,
+    ///                 target_accent: None,
     ///                 enable_logging: None,
     ///                 optimize_streaming_latency: None,
     ///             },
@@ -74,7 +80,7 @@ impl SpeechToSpeechClient {
         self.http_client
             .execute_multipart_stream_request(
                 Method::POST,
-                &format!("v1/speech-to-speech/{}", voice_id),
+                &format!("v1/voice-changer/{}", voice_id),
                 request.clone().to_multipart(),
                 QueryBuilder::new()
                     .bool("enable_logging", request.enable_logging.clone())
@@ -125,7 +131,7 @@ impl SpeechToSpeechClient {
     ///         .speech_to_speech
     ///         .stream(
     ///             &"JBFqnCBsd6RMkjVDRZzb".to_string(),
-    ///             &StreamRequest {
+    ///             &StreamRequest2 {
     ///                 output_format: Some(SpeechToSpeechStreamRequestOutputFormat::Mp344100128),
     ///                 audio: b"test file content".to_vec(),
     ///                 model_id: Some("eleven_multilingual_sts_v2".to_string()),
@@ -133,6 +139,12 @@ impl SpeechToSpeechClient {
     ///                 seed: None,
     ///                 remove_background_noise: None,
     ///                 file_format: None,
+    ///                 voice_changer_mode: None,
+    ///                 pitch_shift_semitones: None,
+    ///                 accent_strength: None,
+    ///                 melody_strength: None,
+    ///                 cadence_strength: None,
+    ///                 target_accent: None,
     ///                 enable_logging: None,
     ///                 optimize_streaming_latency: None,
     ///             },
@@ -150,7 +162,7 @@ impl SpeechToSpeechClient {
         self.http_client
             .execute_multipart_stream_request(
                 Method::POST,
-                &format!("v1/speech-to-speech/{}/stream", voice_id),
+                &format!("v1/voice-changer/{}/stream", voice_id),
                 request.clone().to_multipart(),
                 QueryBuilder::new()
                     .bool("enable_logging", request.enable_logging.clone())

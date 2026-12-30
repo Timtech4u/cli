@@ -13,6 +13,10 @@ pub struct ConvertRequest3 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_language_codes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub numbers_format: Option<SpeechToTextConvertRequestNumbersFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript_edit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag_audio_events: Option<bool>,
@@ -59,6 +63,8 @@ pub struct ConvertRequest3 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detect_speaker_roles: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub infer_speaker_names: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub entity_redaction: Option<SpeechToTextConvertRequestEntityRedaction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entity_redaction_mode: Option<String>,
@@ -82,20 +88,26 @@ impl ConvertRequest3 {
         );
     }
 
-    if let Ok(json_str) = serde_json::to_string(&self.model_id) {
-        form = form.text("model_id", json_str);
-    }
+    form = form.text("model_id", self.model_id.clone());
 
     if let Some(ref value) = self.language_code {
+        form = form.text("language_code", value.clone());
+    }
+
+    if let Some(ref value) = self.secondary_language_codes {
         if let Ok(json_str) = serde_json::to_string(value) {
-            form = form.text("language_code", json_str);
+            form = form.text("secondary_language_codes", json_str);
+        }
+    }
+
+    if let Some(ref value) = self.numbers_format {
+        if let Ok(json_str) = serde_json::to_string(value) {
+            form = form.text("numbers_format", json_str);
         }
     }
 
     if let Some(ref value) = self.transcript_edit {
-        if let Ok(json_str) = serde_json::to_string(value) {
-            form = form.text("transcript_edit", json_str);
-        }
+        form = form.text("transcript_edit", value.clone());
     }
 
     if let Some(ref value) = self.tag_audio_events {
@@ -141,15 +153,11 @@ impl ConvertRequest3 {
     }
 
     if let Some(ref value) = self.cloud_storage_url {
-        if let Ok(json_str) = serde_json::to_string(value) {
-            form = form.text("cloud_storage_url", json_str);
-        }
+        form = form.text("cloud_storage_url", value.clone());
     }
 
     if let Some(ref value) = self.source_url {
-        if let Ok(json_str) = serde_json::to_string(value) {
-            form = form.text("source_url", json_str);
-        }
+        form = form.text("source_url", value.clone());
     }
 
     if let Some(ref value) = self.webhook {
@@ -159,9 +167,7 @@ impl ConvertRequest3 {
     }
 
     if let Some(ref value) = self.webhook_id {
-        if let Ok(json_str) = serde_json::to_string(value) {
-            form = form.text("webhook_id", json_str);
-        }
+        form = form.text("webhook_id", value.clone());
     }
 
     if let Some(ref value) = self.temperature {
@@ -218,6 +224,12 @@ impl ConvertRequest3 {
         }
     }
 
+    if let Some(ref value) = self.infer_speaker_names {
+        if let Ok(json_str) = serde_json::to_string(value) {
+            form = form.text("infer_speaker_names", json_str);
+        }
+    }
+
     if let Some(ref value) = self.entity_redaction {
         if let Ok(json_str) = serde_json::to_string(value) {
             form = form.text("entity_redaction", json_str);
@@ -225,9 +237,7 @@ impl ConvertRequest3 {
     }
 
     if let Some(ref value) = self.entity_redaction_mode {
-        if let Ok(json_str) = serde_json::to_string(value) {
-            form = form.text("entity_redaction_mode", json_str);
-        }
+        form = form.text("entity_redaction_mode", value.clone());
     }
 
     if let Some(ref value) = self.keyterms {
@@ -252,6 +262,8 @@ pub struct ConvertRequest3Builder {
     model_id: Option<String>,
     file: Option<Vec<u8>>,
     language_code: Option<String>,
+    secondary_language_codes: Option<Vec<String>>,
+    numbers_format: Option<SpeechToTextConvertRequestNumbersFormat>,
     transcript_edit: Option<String>,
     tag_audio_events: Option<bool>,
     num_speakers: Option<i64>,
@@ -273,6 +285,7 @@ pub struct ConvertRequest3Builder {
     no_verbatim: Option<bool>,
     use_speaker_library: Option<bool>,
     detect_speaker_roles: Option<bool>,
+    infer_speaker_names: Option<bool>,
     entity_redaction: Option<SpeechToTextConvertRequestEntityRedaction>,
     entity_redaction_mode: Option<String>,
     keyterms: Option<Vec<String>>,
@@ -293,6 +306,16 @@ impl ConvertRequest3Builder {
 
     pub fn language_code(mut self, value: impl Into<String>) -> Self {
         self.language_code = Some(value.into());
+        self
+    }
+
+    pub fn secondary_language_codes(mut self, value: Vec<String>) -> Self {
+        self.secondary_language_codes = Some(value);
+        self
+    }
+
+    pub fn numbers_format(mut self, value: SpeechToTextConvertRequestNumbersFormat) -> Self {
+        self.numbers_format = Some(value);
         self
     }
 
@@ -401,6 +424,11 @@ impl ConvertRequest3Builder {
         self
     }
 
+    pub fn infer_speaker_names(mut self, value: bool) -> Self {
+        self.infer_speaker_names = Some(value);
+        self
+    }
+
     pub fn entity_redaction(mut self, value: SpeechToTextConvertRequestEntityRedaction) -> Self {
         self.entity_redaction = Some(value);
         self
@@ -434,6 +462,8 @@ impl ConvertRequest3Builder {
             model_id: self.model_id.ok_or_else(|| BuildError::missing_field("model_id"))?,
             file: self.file,
             language_code: self.language_code,
+            secondary_language_codes: self.secondary_language_codes,
+            numbers_format: self.numbers_format,
             transcript_edit: self.transcript_edit,
             tag_audio_events: self.tag_audio_events,
             num_speakers: self.num_speakers,
@@ -455,6 +485,7 @@ impl ConvertRequest3Builder {
             no_verbatim: self.no_verbatim,
             use_speaker_library: self.use_speaker_library,
             detect_speaker_roles: self.detect_speaker_roles,
+            infer_speaker_names: self.infer_speaker_names,
             entity_redaction: self.entity_redaction,
             entity_redaction_mode: self.entity_redaction_mode,
             keyterms: self.keyterms,

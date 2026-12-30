@@ -19,6 +19,7 @@ impl InvocationsClient {
     ///
     /// * `agent_id` - Filter by agent ID
     /// * `branch_id` - Filter by branch ID
+    /// * `created_by_user_id` - Filter by test run creator user ID
     /// * `test_id` - Filter to invocations that include a run of this test id
     /// * `start_time` - Inclusive lower bound on created_at, in unix seconds
     /// * `end_time` - Inclusive upper bound on created_at, in unix seconds
@@ -51,6 +52,7 @@ impl InvocationsClient {
     ///             &AgentsTestsInvocationsListQueryRequest {
     ///                 agent_id: Some("agent_id".to_string()),
     ///                 branch_id: Some("branch_id".to_string()),
+    ///                 created_by_user_id: Some("created_by_user_id".to_string()),
     ///                 test_id: Some("test_id".to_string()),
     ///                 start_time: Some(1),
     ///                 end_time: Some(1),
@@ -78,6 +80,7 @@ impl InvocationsClient {
                 QueryBuilder::new()
                     .string("agent_id", request.agent_id.clone())
                     .string("branch_id", request.branch_id.clone())
+                    .string("created_by_user_id", request.created_by_user_id.clone())
                     .string("test_id", request.test_id.clone())
                     .int("start_time", request.start_time.clone())
                     .int("end_time", request.end_time.clone())
@@ -131,6 +134,59 @@ impl InvocationsClient {
                 Method::GET,
                 &format!("v1/convai/test-invocations/{}", test_invocation_id),
                 None,
+                None,
+                options,
+            )
+            .await
+    }
+
+    /// Updates the user-provided name of a test invocation.
+    ///
+    /// # Arguments
+    ///
+    /// * `test_invocation_id` - The id of a test invocation. This is returned when tests are run.
+    /// * `options` - Additional request options such as headers, timeout, etc.
+    ///
+    /// # Returns
+    ///
+    /// JSON response from the API
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use elevenlabs_sdk::prelude::*;
+    ///
+    /// #[tokio::main]
+    /// async fn main() {
+    ///     let config = ClientConfig {
+    ///         ..Default::default()
+    ///     };
+    ///     let client = ElevenlabsClient::new(config).expect("Failed to build client");
+    ///     client
+    ///         .agents
+    ///         .tests
+    ///         .invocations
+    ///         .update(
+    ///             &"test_invocation_id".to_string(),
+    ///             &UpdateTestSuiteInvocationRequestModel {
+    ///                 ..Default::default()
+    ///             },
+    ///             None,
+    ///         )
+    ///         .await;
+    /// }
+    /// ```
+    pub async fn update(
+        &self,
+        test_invocation_id: &str,
+        request: &UpdateTestSuiteInvocationRequestModel,
+        options: Option<RequestOptions>,
+    ) -> Result<GetTestSuiteInvocationResponseModel, ApiError> {
+        self.http_client
+            .execute_request(
+                Method::PATCH,
+                &format!("v1/convai/test-invocations/{}", test_invocation_id),
+                Some(serde_json::to_value(request).map_err(ApiError::Serialization)?),
                 None,
                 options,
             )

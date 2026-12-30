@@ -9,6 +9,7 @@
 
 #![allow(dead_code)]
 
+use elevenlabs_sdk::prelude::AgentsDeleteQueryRequest;
 use elevenlabs_sdk::RequestOptions;
 use fern_cli_sdk::error::CliError;
 use fern_cli_sdk::openapi::AppContext;
@@ -57,7 +58,8 @@ fn advance_cursor(resp: &Value, seen: &mut std::collections::HashSet<String>) ->
 /// The tag is **always a static string** chosen by the caller. It must never be
 /// derived from argv: positional tokens carry user data (`agents test my-agent`
 /// would put the agent's name in the User-Agent and from there into request
-/// logs).
+/// logs). The platform tags before it (`os/…`, `install/…`) are added once
+/// per process, and only with telemetry on (see [`super::telemetry`]).
 ///
 /// Appends rather than replaces, so a consumer's own `ELEVENLABS_VIA` survives.
 /// Restores the previous value on drop, so one command cannot leak its tag into
@@ -71,7 +73,7 @@ pub struct CommandScope {
 /// Env var the framework reads for the User-Agent suffix. The segment tracks
 /// the configured flag name (`userAgentSuffixFlag: via` → `_VIA`), so a rename
 /// upstream does not silently detach this.
-fn suffix_env_key() -> String {
+pub(super) fn suffix_env_key() -> String {
     format!(
         "ELEVENLABS{}",
         fern_cli_sdk::user_agent::suffix_env_segment()
@@ -79,12 +81,26 @@ fn suffix_env_key() -> String {
 }
 
 pub fn command_scope(command: &'static str) -> CommandScope {
+    command_scope_with(command, None)
+}
+
+/// [`command_scope`], with one more fixed tag after the command's. Built from
+/// fixed words by the caller, like the command tag.
+pub fn command_scope_with(command: &'static str, extra: Option<String>) -> CommandScope {
+    tag_scope(&match extra {
+        Some(extra) => format!("cmd/{command} {extra}"),
+        None => format!("cmd/{command}"),
+    })
+}
+
+/// One more fixed tag after those already set, on the requests of every client
+/// built until the scope drops (`onboard` adds how a sign-in ended).
+pub fn tag_scope(tag: &str) -> CommandScope {
     let key = suffix_env_key();
     let previous = std::env::var(&key).ok();
-    let tag = format!("cmd/{command}");
     let combined = match previous.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(existing) => format!("{existing} {tag}"),
-        None => tag,
+        None => tag.to_string(),
     };
     // Single-threaded: one command is dispatched per process, and the request
     // futures run on a current-thread runtime via `sdk::block_on`.
@@ -254,6 +270,7 @@ pub struct UpdateResult {
     pub agent_id: String,
     pub version_id: Option<String>,
     pub branch_id: Option<String>,
+    pub main_branch_id: Option<String>,
 }
 
 /// Create a new agent (raw JSON). Returns the new `agent_id`.
@@ -276,7 +293,55 @@ pub fn create_agent(ctx: &AppContext, config: &Value) -> Result<String, CliError
         })
 }
 
-/// Update an existing agent (raw JSON), optionally targeting a branch.
+/// Start of the tag the CLI adds to the description of every version it
+/// pushes. `agents push` looks for it to tell a version made by a CLI push
+/// (from this checkout, a teammate's or CI) from one made anywhere else, such
+/// as the dashboard. The create endpoint takes no description, so an agent's
+/// first version never has it.
+const CLI_MARKER_PREFIX: &str = "[elevenlabs-cli";
+
+/// Whether a version with this description was pushed by the CLI: it holds
+/// the whole tag, `[elevenlabs-cli]` or `[elevenlabs-cli <7 hex digits>]`.
+/// Text that only starts like the tag (`[elevenlabs-client]`) is someone
+/// else's description.
+pub fn is_cli_version(version_description: &str) -> bool {
+    version_description
+        .match_indices(CLI_MARKER_PREFIX)
+        .any(|(start, prefix)| {
+            let rest = version_description[start + prefix.len()..].as_bytes();
+            match rest {
+                [b']', ..] => true,
+                [b' ', commit @ ..] if commit.len() > 7 => {
+                    commit[..7].iter().all(u8::is_ascii_hexdigit) && commit[7] == b']'
+                }
+                _ => false,
+            }
+        })
+}
+
+/// The description to send with a push: the caller's own, then the CLI tag.
+/// `commit` (the commit being deployed, in CI) goes inside the tag, so a
+/// version on the platform can be traced back to it.
+fn marked_description(description: Option<&str>, commit: Option<&str>) -> String {
+    let description = description.map(str::trim).filter(|d| !d.is_empty());
+    if let Some(description) = description.filter(|d| is_cli_version(d)) {
+        return description.to_string();
+    }
+    let commit = commit
+        .map(str::trim)
+        .filter(|c| c.len() >= 7 && c.chars().all(|ch| ch.is_ascii_hexdigit()));
+    let marker = match commit {
+        Some(commit) => format!("{CLI_MARKER_PREFIX} {}]", &commit[..7]),
+        None => format!("{CLI_MARKER_PREFIX}]"),
+    };
+    match description {
+        Some(description) => format!("{description} {marker}"),
+        None => marker,
+    }
+}
+
+/// Update an existing agent (raw JSON), optionally targeting a branch. The
+/// version this creates is tagged as pushed by the CLI.
 pub fn update_agent(
     ctx: &AppContext,
     agent_id: &str,
@@ -284,7 +349,9 @@ pub fn update_agent(
     version_description: Option<&str>,
     branch_id: Option<&str>,
 ) -> Result<UpdateResult, CliError> {
-    let body = build_agent_body(config, version_description);
+    let commit = std::env::var("GITHUB_SHA").ok();
+    let description = marked_description(version_description, commit.as_deref());
+    let body = build_agent_body(config, Some(&description));
     let query = branch_id.map(|b| vec![("branch_id".to_string(), b.to_string())]);
     let resp = raw_request(
         ctx,
@@ -307,6 +374,10 @@ pub fn update_agent(
             .get("branch_id")
             .and_then(Value::as_str)
             .map(String::from),
+        main_branch_id: resp
+            .get("main_branch_id")
+            .and_then(Value::as_str)
+            .map(String::from),
     })
 }
 
@@ -323,6 +394,22 @@ pub fn get_agent(
         &format!("v1/convai/agents/{agent_id}"),
         None,
         query,
+    )
+}
+
+/// Fetch the metadata of one version of an agent: its description, when it
+/// was committed and where it sits in its branch.
+pub fn get_agent_version(
+    ctx: &AppContext,
+    agent_id: &str,
+    version_id: &str,
+) -> Result<Value, CliError> {
+    raw_request(
+        ctx,
+        Method::GET,
+        &format!("v1/convai/agents/{agent_id}/versions/{version_id}"),
+        None,
+        None,
     )
 }
 
@@ -357,7 +444,11 @@ pub fn list_agents(ctx: &AppContext, search: Option<&str>) -> Result<Vec<Value>,
 /// Delete an agent. Uses the typed SDK method (empty response body).
 pub fn delete_agent(ctx: &AppContext, agent_id: &str) -> Result<(), CliError> {
     let client = crate::sdk::client(ctx);
-    crate::sdk::block_on(client.agents.delete(agent_id, request_options()))
+    crate::sdk::block_on(client.agents.delete(
+        agent_id,
+        &AgentsDeleteQueryRequest::default(),
+        request_options(),
+    ))
 }
 
 /// List an agent's branches (raw JSON summaries).
@@ -581,6 +672,85 @@ pub fn get_test_invocation(ctx: &AppContext, invocation_id: &str) -> Result<Valu
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_pushed_description_carries_the_cli_tag() {
+        assert_eq!(marked_description(None, None), "[elevenlabs-cli]");
+        assert_eq!(marked_description(Some("  "), None), "[elevenlabs-cli]");
+        assert_eq!(
+            marked_description(Some("Tighten greeting"), None),
+            "Tighten greeting [elevenlabs-cli]"
+        );
+        for description in [
+            marked_description(None, None),
+            marked_description(Some("Tighten greeting"), Some("0123abcd4567")),
+        ] {
+            assert!(is_cli_version(&description), "{description}");
+        }
+    }
+
+    #[test]
+    fn the_tag_names_the_commit_only_when_it_looks_like_one() {
+        assert_eq!(
+            marked_description(Some("Deploy"), Some("0123abcd4567")),
+            "Deploy [elevenlabs-cli 0123abc]"
+        );
+        // Anything else in the variable stays out of the description.
+        for commit in ["", "abc", "not a sha!", "0123abc] injected"] {
+            assert_eq!(
+                marked_description(None, Some(commit)),
+                "[elevenlabs-cli]",
+                "{commit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_description_already_tagged_is_not_tagged_twice() {
+        assert_eq!(
+            marked_description(Some("Redeploy [elevenlabs-cli 0123abc]"), Some("89abcdef")),
+            "Redeploy [elevenlabs-cli 0123abc]"
+        );
+    }
+
+    #[test]
+    fn descriptions_from_elsewhere_are_not_cli_versions() {
+        for description in [
+            "",
+            "New version of your agent.",
+            "Add cooking persona trait",
+        ] {
+            assert!(!is_cli_version(description), "{description:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_whole_tag_counts() {
+        for description in [
+            "Fix [elevenlabs-client] integration",
+            "[elevenlabs-cli",
+            "[elevenlabs-cli ]",
+            "[elevenlabs-cli-v2]",
+            "[elevenlabs-cli 0123ab]",
+            "[elevenlabs-cli 0123abcd]",
+            "[elevenlabs-cli 0123abg]",
+            "[elevenlabs-cli  0123abc]",
+            "[elevenlabs-cli 0123abc",
+            "[elevenlabs-cli 0123ab\u{e9}]",
+        ] {
+            assert!(!is_cli_version(description), "{description:?}");
+        }
+        for description in [
+            "[elevenlabs-cli]",
+            "[elevenlabs-cli 0123abc]",
+            "[elevenlabs-cli 0123ABC]",
+            "Deploy [elevenlabs-cli 0123abc] again",
+            // A lookalike earlier in the text does not hide the real tag.
+            "Fix [elevenlabs-client] [elevenlabs-cli]",
+        ] {
+            assert!(is_cli_version(description), "{description:?}");
+        }
+    }
+
     // `command_scope` mutates process-wide env, so these must not interleave.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -602,7 +772,8 @@ mod tests {
         with_env(|key| {
             {
                 let _scope = command_scope("agents.push");
-                assert_eq!(std::env::var(key).as_deref(), Ok("cmd/agents.push"));
+                let tag = std::env::var(key).unwrap();
+                assert_eq!(tag, "cmd/agents.push");
             }
             // Restored to absent, so one command cannot leak its tag into the next.
             assert!(std::env::var(key).is_err());
@@ -615,12 +786,26 @@ mod tests {
             std::env::set_var(key, "partner-app/3.1");
             {
                 let _scope = command_scope("tools.pull");
-                assert_eq!(
-                    std::env::var(key).as_deref(),
-                    Ok("partner-app/3.1 cmd/tools.pull")
-                );
+                let tag = std::env::var(key).unwrap();
+                assert_eq!(tag, "partner-app/3.1 cmd/tools.pull");
             }
             assert_eq!(std::env::var(key).as_deref(), Ok("partner-app/3.1"));
+        });
+    }
+
+    #[test]
+    fn scope_puts_an_extra_tag_after_the_command() {
+        with_env(|key| {
+            std::env::set_var(key, "os/macos install/npx");
+            {
+                let _scope = command_scope_with("onboard.check", Some("signin/timed-out".into()));
+                let tag = std::env::var(key).unwrap();
+                assert_eq!(
+                    tag,
+                    "os/macos install/npx cmd/onboard.check signin/timed-out"
+                );
+            }
+            assert_eq!(std::env::var(key).as_deref(), Ok("os/macos install/npx"));
         });
     }
 
@@ -629,7 +814,8 @@ mod tests {
         with_env(|key| {
             std::env::set_var(key, "   ");
             let _scope = command_scope("tests.add");
-            assert_eq!(std::env::var(key).as_deref(), Ok("cmd/tests.add"));
+            let tag = std::env::var(key).unwrap();
+            assert_eq!(tag, "cmd/tests.add");
         });
     }
 

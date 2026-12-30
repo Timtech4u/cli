@@ -48,6 +48,7 @@
 use std::path::{Path, PathBuf};
 
 use fern_cli_sdk::app::CliApp;
+use fern_cli_sdk::auth::AuthStrategy;
 use fern_cli_sdk::error::CliError;
 use fern_cli_sdk::openapi::skill_emitter::{generate_skills, generate_skills_command};
 use fern_cli_sdk::openapi::AppContext;
@@ -133,6 +134,16 @@ elevenlabs feedback missing-capability \
 It records the report and returns; it does not fail the task. Continue with the
 available commands, or tell the user the thing is not supported yet.
 
+### `elevenlabs feedback docs` — a docs page that let you down
+
+Call this when an ElevenLabs documentation page was wrong, out of date, unclear
+or missing something you needed. It needs no sign-in or API key:
+
+```bash
+elevenlabs feedback docs --page https://elevenlabs.io/docs/eleven-api/quickstart \
+  "the curl example omits the output_format parameter"
+```
+
 ### Never put personal data in either field
 
 Describe the *goal*, not the data. Resource ids (`agent_01jz…`) and
@@ -162,13 +173,40 @@ elevenlabs feedback missing-capability "<what you needed>"
 ```
 "#;
 
+/// Appended to the named group skills, keyed by their emitted directory. Left
+/// out, `model_id` falls to the API's default (`eleven_multilingual_v2` for
+/// speech, `eleven_v3` for dialogue), which trails the model we recommend, and
+/// the spec-derived files never name a model for an agent to choose instead.
+const MODEL_HINTS: &[(&str, &str)] = &[
+    (
+        "elevenlabs-text-to-speech",
+        r#"
+## Model
+
+Pass `--model-id eleven_v4`, the most expressive model, which also reads audio
+tags like `[whispers]` as delivery. Without it the API falls back to an older
+default. For real-time streaming, use `eleven_v4_turbo` instead.
+"#,
+    ),
+    (
+        "elevenlabs-text-to-dialogue",
+        r#"
+## Model
+
+Pass `--model-id eleven_v4`, the most expressive model, which also reads audio
+tags like `[laughs]` as delivery. Without it the API falls back to `eleven_v3`.
+"#,
+    ),
+];
+
 /// Every file `generate-skills` should write, spec-derived ones first.
 fn skill_files(ctx: &AppContext) -> Result<Vec<(PathBuf, String)>, CliError> {
     let shared = PathBuf::from(SHARED_SKILL).join("SKILL.md");
-    let mut files = generate_skills(ctx.spec(), BIN_NAME, &[]);
+    let mut files = generate_skills(ctx.spec(), BIN_NAME, &[], AuthStrategy::default());
 
     let mut appended = false;
     let mut pointers = 0usize;
+    let mut hinted = 0usize;
     for (path, content) in files.iter_mut() {
         if *path == shared {
             // Only when the emitter actually produced the no-auth text. If a
@@ -180,6 +218,13 @@ fn skill_files(ctx: &AppContext) -> Result<Vec<(PathBuf, String)>, CliError> {
             content.push_str(FEEDBACK_SECTION);
             appended = true;
         } else {
+            if let Some((_, hint)) = MODEL_HINTS
+                .iter()
+                .find(|(dir, _)| path.starts_with(dir))
+            {
+                content.push_str(hint);
+                hinted += 1;
+            }
             content.push_str(GAP_POINTER);
             pointers += 1;
         }
@@ -198,6 +243,15 @@ fn skill_files(ctx: &AppContext) -> Result<Vec<(PathBuf, String)>, CliError> {
         // a link the agent may never follow.
         return Err(CliError::Other(anyhow::anyhow!(
             "expected at least one per-group skill to carry the capability-gap pointer"
+        )));
+    }
+
+    if hinted != MODEL_HINTS.len() {
+        // A group was renamed upstream, and its skill would silently go back
+        // to recommending nothing.
+        return Err(CliError::Other(anyhow::anyhow!(
+            "expected {} skills to carry a model hint, found {hinted}",
+            MODEL_HINTS.len()
         )));
     }
 
@@ -273,6 +327,8 @@ mod tests {
         assert!(FEEDBACK_SECTION.contains("feedback missing-capability"));
         assert!(FEEDBACK_SECTION.contains("cannot be completed"));
         assert!(FEEDBACK_SECTION.contains("Do not call it when an existing command"));
+        assert!(FEEDBACK_SECTION.contains("feedback docs --page"));
+        assert!(FEEDBACK_SECTION.contains("no sign-in or API key"));
     }
 
     #[test]
@@ -294,6 +350,14 @@ mod tests {
             "got {} lines",
             GAP_POINTER.lines().count()
         );
+    }
+
+    #[test]
+    fn model_hints_recommend_v4() {
+        for (dir, hint) in MODEL_HINTS {
+            assert!(dir.starts_with(&format!("{BIN_NAME}-")), "{dir}");
+            assert!(hint.contains("--model-id eleven_v4"), "{dir}");
+        }
     }
 
     #[test]
@@ -325,7 +389,7 @@ mod tests {
     #[test]
     fn the_emitter_still_renders_the_no_auth_fallback() {
         let doc = fern_cli_sdk::openapi::discovery::RestDescription::default();
-        let files = generate_skills(&doc, BIN_NAME, &[]);
+        let files = generate_skills(&doc, BIN_NAME, &[], AuthStrategy::default());
         let (_, shared) = files
             .iter()
             .find(|(p, _)| p.starts_with(SHARED_SKILL))

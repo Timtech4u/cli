@@ -7,6 +7,9 @@ pub struct BuiltInToolsWorkflowOverrideInput {
     /// The transfer to agent tool
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer_to_agent: Option<SystemToolConfigInput>,
+    /// The update state tool
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_state: Option<SystemToolConfigInput>,
     /// The end call tool
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_call: Option<SystemToolConfigInput>,
@@ -22,7 +25,7 @@ pub struct BuiltInToolsWorkflowOverrideInput {
     /// The play DTMF tool
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_keypad_touch_tone: Option<SystemToolConfigInput>,
-    /// The voicemail detection tool
+    /// The voicemail detection tool ends the call when voicemail is detected. It can leave a spoken message before hanging up, run a saved tool after the call ends, or do both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voicemail_detection: Option<SystemToolConfigInput>,
 }
@@ -37,6 +40,7 @@ impl BuiltInToolsWorkflowOverrideInput {
 #[non_exhaustive]
 pub struct BuiltInToolsWorkflowOverrideInputBuilder {
     transfer_to_agent: Option<SystemToolConfigInput>,
+    update_state: Option<SystemToolConfigInput>,
     end_call: Option<SystemToolConfigInput>,
     language_detection: Option<SystemToolConfigInput>,
     transfer_to_number: Option<SystemToolConfigInput>,
@@ -48,6 +52,11 @@ pub struct BuiltInToolsWorkflowOverrideInputBuilder {
 impl BuiltInToolsWorkflowOverrideInputBuilder {
     pub fn transfer_to_agent(mut self, value: SystemToolConfigInput) -> Self {
         self.transfer_to_agent = Some(value);
+        self
+    }
+
+    pub fn update_state(mut self, value: SystemToolConfigInput) -> Self {
+        self.update_state = Some(value);
         self
     }
 
@@ -85,6 +94,7 @@ impl BuiltInToolsWorkflowOverrideInputBuilder {
     pub fn build(self) -> Result<BuiltInToolsWorkflowOverrideInput, BuildError> {
         Ok(BuiltInToolsWorkflowOverrideInput {
             transfer_to_agent: self.transfer_to_agent,
+            update_state: self.update_state,
             end_call: self.end_call,
             language_detection: self.language_detection,
             transfer_to_number: self.transfer_to_number,

@@ -15,7 +15,11 @@ use fern_cli_sdk::error::CliError;
 use fern_cli_sdk::openapi::AppContext;
 use serde_json::{json, Value};
 
-use super::util::{downcast_ctx, dry_run_flag, opt_string, plan_pull_action, PullAction};
+use super::config_format::{is_literal_key, ConfigFormat, FORMAT_NAMES};
+use super::util::{
+    downcast_ctx, dry_run_flag, format_utc, opt_string, plan_pull_action, PullAction,
+};
+use super::version_state::{state_branch, VersionState};
 use super::{api, project, settings, templates, verify};
 
 /// Register the `agents` command group.
@@ -67,7 +71,7 @@ pub fn register(app: CliApp) -> CliApp {
 
 /// Load `agents.json`, erroring with v0's "run init first" hint when it
 /// is missing.
-fn require_agents() -> Result<project::AgentsConfig, CliError> {
+pub(super) fn require_agents() -> Result<project::AgentsConfig, CliError> {
     if !Path::new(project::AGENTS_FILE).exists() {
         return Err(CliError::Validation(
             "agents.json not found. Run 'elevenlabs agents init' first.".to_string(),
@@ -78,7 +82,7 @@ fn require_agents() -> Result<project::AgentsConfig, CliError> {
 
 /// Read an agent's display name from its config file. Ports v0's
 /// `getAgentName` (Unknown when unreadable, Unnamed when nameless).
-fn agent_display_name(config_path: &str) -> String {
+pub(super) fn agent_display_name(config_path: &str) -> String {
     match project::read_value_in_project(config_path) {
         Ok(value) => value
             .get("name")
@@ -87,6 +91,68 @@ fn agent_display_name(config_path: &str) -> String {
             .to_string(),
         Err(_) => "Unknown Agent".to_string(),
     }
+}
+
+/// Find an agent in `agents.json` by ID, falling back to the display name in
+/// its config file.
+///
+/// ID first so existing scripts keep resolving identically. `init`'s
+/// next-steps tell users to pass the name they just created, and an agent ID
+/// is not something anyone has to hand at that point.
+pub(super) fn find_agent<'a>(
+    config: &'a project::AgentsConfig,
+    key: &str,
+) -> Option<&'a project::AgentDefinition> {
+    config
+        .agents
+        .iter()
+        .find(|a| a.id.as_deref() == Some(key))
+        .or_else(|| {
+            config
+                .agents
+                .iter()
+                .find(|a| agent_display_name(&a.config) == key)
+        })
+}
+
+/// One config file registered in `agents.json`: an agent's main config, or
+/// one of its registered branches.
+pub(super) struct AgentConfigEntry {
+    /// The agent's display name, plus the branch for a branch config.
+    pub(super) title: String,
+    pub(super) config_path: String,
+    pub(super) agent_id: Option<String>,
+    /// The branch ID: the registered branch's, or for the main config the
+    /// `branch_id` agents.json recorded for it, if any.
+    pub(super) branch_id: Option<String>,
+    /// Set for a registered branch: its name in agents.json.
+    pub(super) branch_name: Option<String>,
+}
+
+/// Every config in `agents.json`: each agent in file order, followed by its
+/// registered branches by name. Both orders are stable.
+pub(super) fn config_entries(registry: &project::AgentsConfig) -> Vec<AgentConfigEntry> {
+    let mut entries = Vec::new();
+    for agent in &registry.agents {
+        let name = agent_display_name(&agent.config);
+        entries.push(AgentConfigEntry {
+            title: name.clone(),
+            config_path: agent.config.clone(),
+            agent_id: agent.id.clone(),
+            branch_id: agent.branch_id.clone(),
+            branch_name: None,
+        });
+        for (branch, def) in agent.branches.iter().flatten() {
+            entries.push(AgentConfigEntry {
+                title: format!("{name} (branch '{branch}')"),
+                config_path: def.config.clone(),
+                agent_id: agent.id.clone(),
+                branch_id: Some(def.branch_id.clone()),
+                branch_name: Some(branch.clone()),
+            });
+        }
+    }
+    entries
 }
 
 // ── init ────────────────────────────────────────────────────────────
@@ -113,7 +179,8 @@ struct InitArgs {
 /// files that do not exist. Secrets belong in .env or in workspace secrets,
 /// which pulled configs reference by locator rather than by value.
 const GITIGNORE_BODY: &str =
-    "# Credentials — never commit these. Use .env.example as the tracked template.\n.env\n";
+    "# Credentials — never commit these. Use .env.example as the tracked template.\n.env\n\
+     # What this checkout last pulled or pushed — differs per checkout.\n.elevenlabs/\n";
 
 fn handle_init(args: InitArgs, _ctx: &AppContext) -> Result<(), CliError> {
     let _scope = api::command_scope("agents.init");
@@ -273,6 +340,10 @@ struct AddArgs {
     /// Create the agent from an existing config file.
     #[arg(long = "from-file")]
     from_file: Option<String>,
+    /// Format of the generated config file. Defaults to the format of
+    /// --from-file, else json. With --output-path, its extension decides.
+    #[arg(long = "config-format", value_parser = FORMAT_NAMES, conflicts_with = "output_path")]
+    config_format: Option<String>,
 }
 
 fn handle_add(args: AddArgs, ctx: &AppContext) -> Result<(), CliError> {
@@ -323,19 +394,39 @@ fn handle_add(args: AddArgs, ctx: &AppContext) -> Result<(), CliError> {
         (cfg, name)
     };
 
+    // Resolve the on-disk config path (custom or generated from the name).
+    let config_path = match &args.output_path {
+        Some(path) => path.clone(),
+        None => {
+            let format = args
+                .config_format
+                .as_deref()
+                .and_then(ConfigFormat::from_name)
+                .or_else(|| {
+                    args.from_file
+                        .as_deref()
+                        .map(|f| ConfigFormat::from_path(Path::new(f)))
+                })
+                .unwrap_or(ConfigFormat::Json);
+            project::generate_unique_filename(
+                project::AGENT_CONFIGS_DIR,
+                &agent_name,
+                format.extension(),
+            )
+            .display()
+            .to_string()
+        }
+    };
+    // Render before creating: a config the format can't hold (TOML needs an
+    // object at the top) would otherwise leave a remote agent with no file.
+    ConfigFormat::from_path(Path::new(&config_path)).render(&agent_config)?;
+
     // Create in ElevenLabs first to obtain an ID.
     println!("Creating agent '{agent_name}' in ElevenLabs...");
     let agent_id = api::create_agent(ctx, &agent_config)?;
     println!("Created agent in ElevenLabs with ID: {agent_id}");
 
-    // Resolve the on-disk config path (custom or generated from the name).
-    let config_path = match &args.output_path {
-        Some(path) => path.clone(),
-        None => project::generate_unique_filename(project::AGENT_CONFIGS_DIR, &agent_name, ".json")
-            .display()
-            .to_string(),
-    };
-    project::write_json_in_project(&config_path, &agent_config)?;
+    project::write_config_in_project(&config_path, &agent_config)?;
     match &args.from_file {
         Some(from_file) => println!("Created config file: {config_path} (from: {from_file})"),
         None => println!(
@@ -344,14 +435,17 @@ fn handle_add(args: AddArgs, ctx: &AppContext) -> Result<(), CliError> {
         ),
     }
 
+    let mut state = VersionState::load(&registry);
     registry.agents.push(project::AgentDefinition {
         config: config_path.clone(),
-        id: Some(agent_id),
+        id: Some(agent_id.clone()),
         branch_id: None,
         version_id: None,
         branches: None,
     });
     project::save_agents(&registry)?;
+    tag_new_agent(ctx, &agent_name, &agent_id, &agent_config, &mut state);
+    state.save_or_warn();
     println!("Added agent '{agent_name}' to agents.json");
     println!(
         "Edit {config_path} to customize your agent, then run 'elevenlabs agents push' to update"
@@ -371,6 +465,7 @@ fn handle_status(_args: NoArgs, _ctx: &AppContext) -> Result<(), CliError> {
         println!("No agents configured");
         return Ok(());
     }
+    let state = VersionState::load(&config);
     println!("Agent Status:");
     println!("{}", "=".repeat(50));
     for agent in &config.agents {
@@ -383,7 +478,8 @@ fn handle_status(_args: NoArgs, _ctx: &AppContext) -> Result<(), CliError> {
         if let Some(branch_id) = &agent.branch_id {
             println!("   Branch ID: {branch_id}");
         }
-        if let Some(version_id) = &agent.version_id {
+        // The version this checkout last pulled or pushed, not a live lookup.
+        if let Some(version_id) = agent.id.as_deref().and_then(|id| state.get(id, None)) {
             println!("   Version ID: {version_id}");
         }
         let config_path = Path::new(&agent.config);
@@ -453,26 +549,12 @@ struct TestArgs {
 fn handle_test(args: TestArgs, ctx: &AppContext) -> Result<(), CliError> {
     let _scope = api::command_scope("agents.test");
     let config = require_agents()?;
-    // ID first so existing scripts keep resolving identically, then fall back
-    // to the display name in the config file. `init`'s next-steps tell users
-    // to pass the name they just created, and an agent ID is not something
-    // anyone has to hand at that point.
-    let agent = config
-        .agents
-        .iter()
-        .find(|a| a.id.as_deref() == Some(args.agent.as_str()))
-        .or_else(|| {
-            config
-                .agents
-                .iter()
-                .find(|a| agent_display_name(&a.config) == args.agent)
-        })
-        .ok_or_else(|| {
-            CliError::Validation(format!(
-                "No agent with ID or name '{}' in agents.json",
-                args.agent
-            ))
-        })?;
+    let agent = find_agent(&config, &args.agent).ok_or_else(|| {
+        CliError::Validation(format!(
+            "No agent with ID or name '{}' in agents.json",
+            args.agent
+        ))
+    })?;
 
     let config_path = Path::new(&agent.config);
     if !config_path.exists() {
@@ -608,6 +690,204 @@ fn push_command() -> clap::Command {
                 .long("version-description")
                 .help("Version description recorded with the update"),
         )
+        .arg(
+            clap::Arg::new("force")
+                .long("force")
+                .action(clap::ArgAction::SetTrue)
+                .help(
+                    "Push without checking whether the agent was changed outside the CLI \
+                     (on the dashboard, for instance), overwriting any such change",
+                ),
+        )
+}
+
+/// The live version of an agent, or of one of its branches, that a push would
+/// replace.
+struct LiveVersion {
+    id: String,
+    description: String,
+    committed_secs: Option<i64>,
+}
+
+/// How the live version relates to what the CLI last put there.
+enum Remote {
+    /// It is the version this checkout last pulled or pushed.
+    InSync,
+    /// Another CLI push made it: a teammate's, or CI's. The configs in git are
+    /// the source of truth for those, so pushing over one loses nothing that
+    /// isn't in git already.
+    PushedByCli,
+    /// It was made outside the CLI, on the dashboard for instance.
+    ChangedElsewhere(LiveVersion),
+}
+
+/// Look up the live version of an agent (of a branch, with `branch_id`) and
+/// work out whether a push would overwrite a change made outside the CLI.
+///
+/// The version this checkout last synced (in `state`) is only a shortcut: a
+/// CI job starts with none, so the answer there rests on the tag the CLI
+/// leaves in the description of every version it pushes. `known_main` is the
+/// agent's main branch as `agents.json` has it, for when the API does not say.
+fn check_remote(
+    ctx: &AppContext,
+    agent_id: &str,
+    branch_id: Option<&str>,
+    state: &VersionState,
+    known_main: Option<&str>,
+) -> Result<Remote, CliError> {
+    let live = api::get_agent(ctx, agent_id, branch_id)?;
+    let Some(version_id) = live.get("version_id").and_then(Value::as_str) else {
+        return Err(CliError::Validation(
+            "the API did not say which version is live".to_string(),
+        ));
+    };
+    let main = live
+        .get("main_branch_id")
+        .and_then(Value::as_str)
+        .or(known_main);
+    if state.get(agent_id, state_branch(branch_id, main)) == Some(version_id) {
+        return Ok(Remote::InSync);
+    }
+    let meta = api::get_agent_version(ctx, agent_id, version_id)?;
+    let description = meta
+        .get("version_description")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if api::is_cli_version(description) {
+        return Ok(Remote::PushedByCli);
+    }
+    Ok(Remote::ChangedElsewhere(LiveVersion {
+        id: version_id.to_string(),
+        description: description.to_string(),
+        committed_secs: meta.get("time_committed_secs").and_then(Value::as_i64),
+    }))
+}
+
+/// Whether a push may replace the live version. Says why when it may not,
+/// including when the lookup itself failed: a check that could not run must
+/// not wave the push through.
+///
+/// `named_branch` is the `--branch` the user gave, if any. Such a push sends
+/// the agent's own config file to that branch, so the pull to suggest is the
+/// one that writes the branch into that file. Pulling every branch would
+/// record the branch as synced while leaving main's config in the file, and
+/// the retry would then overwrite the branch with it.
+fn may_push(
+    ctx: &AppContext,
+    label: &str,
+    agent_id: &str,
+    branch_id: Option<&str>,
+    named_branch: Option<&str>,
+    state: &VersionState,
+    known_main: Option<&str>,
+) -> bool {
+    match check_remote(ctx, agent_id, branch_id, state, known_main) {
+        Ok(Remote::InSync | Remote::PushedByCli) => true,
+        Ok(Remote::ChangedElsewhere(live)) => {
+            // The description is whatever someone typed on the platform.
+            let description: String = live
+                .description
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect();
+            let when = live
+                .committed_secs
+                .map(|secs| format!(", {}", format_utc(secs)))
+                .unwrap_or_default();
+            let scope = match (named_branch, branch_id) {
+                // The command is there to be copied, so a name a shell would
+                // split or expand gives way to the branch's ID.
+                (Some(name), Some(id)) if !is_shell_safe(name) => {
+                    format!("--branch {id} --update")
+                }
+                (Some(branch), _) => format!("--branch {branch} --update"),
+                (None, Some(_)) => "--all-branches --update".to_string(),
+                (None, None) => "--update".to_string(),
+            };
+            println!("  ✗ {label}: changed on ElevenLabs outside the CLI, not pushed");
+            println!(
+                "      The live version {} (\"{description}\"{when}) was not made by a CLI push.",
+                live.id
+            );
+            // The pull alone does not unblock other checkouts: it is recorded
+            // in the state file of the checkout that ran it, which CI never
+            // sees. The push that follows makes a tagged version, which every
+            // checkout accepts.
+            println!(
+                "      To keep that change, pull it (this overwrites the local config file), \
+                 then push from the same checkout: elevenlabs agents pull --agent {agent_id} {scope}"
+            );
+            println!(
+                "      Other checkouts and CI keep refusing until that push: the pull is \
+                 recorded only in the checkout that ran it."
+            );
+            println!("      To overwrite it, push again with --force.");
+            false
+        }
+        Err(e) => {
+            println!("  ✗ {label}: could not check for changes made outside the CLI: {e}");
+            println!("      Not pushed. Use --force to push without the check.");
+            false
+        }
+    }
+}
+
+/// Whether `word` can be pasted into a shell command as one argument, with
+/// no quoting, in POSIX shells, PowerShell and cmd alike.
+fn is_shell_safe(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with('-')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+}
+
+/// Follow a create with a tagged push of the same config.
+///
+/// The create endpoint takes no version description, so a new agent's first
+/// version looks like one made outside the CLI, and the first push from a
+/// checkout that never saw it (CI, after the agent was added on a laptop)
+/// would be refused.
+fn tag_new_agent(
+    ctx: &AppContext,
+    label: &str,
+    agent_id: &str,
+    config: &Value,
+    state: &mut VersionState,
+) {
+    match api::update_agent(ctx, agent_id, config, Some("Created with the CLI"), None) {
+        Ok(result) => {
+            if let Some(version_id) = result.version_id {
+                state.set(agent_id, None, &version_id);
+                warn_if_untagged(ctx, label, agent_id, &version_id);
+            }
+        }
+        Err(e) => println!(
+            "  ⚠ {label}: could not tag the new agent as created by the CLI ({e}). \
+             Its first push from another checkout will need --force."
+        ),
+    }
+}
+
+/// Confirm the platform kept the CLI tag on the version a push just made.
+/// Every later check depends on it, so losing it is worth saying now rather
+/// than as an unexplained refusal on the next push. A failed lookup is not:
+/// the push itself went through.
+fn warn_if_untagged(ctx: &AppContext, label: &str, agent_id: &str, version_id: &str) {
+    let Ok(meta) = api::get_agent_version(ctx, agent_id, version_id) else {
+        return;
+    };
+    let description = meta
+        .get("version_description")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !api::is_cli_version(description) {
+        println!(
+            "  ⚠ {label}: ElevenLabs did not keep the CLI tag on this version, so the next \
+             push from another checkout (CI, for instance) will be refused unless it uses --force."
+        );
+    }
 }
 
 fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliError> {
@@ -616,8 +896,10 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
     let branch = opt_string(matches, "branch");
     let version_description = opt_string(matches, "version-description");
     let dry_run = dry_run_flag(matches);
+    let force = matches.get_flag("force");
 
     let mut registry = require_agents()?;
+    let mut state = VersionState::load(&registry);
 
     let indices: Vec<usize> = registry
         .agents
@@ -639,12 +921,15 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
     }
 
     println!("Pushing {} agent(s) to ElevenLabs...", indices.len());
-    let mut changes_made = false;
+    let mut registry_changed = false;
+    let mut failed: usize = 0;
 
     for idx in indices {
         let config_path = registry.agents[idx].config.clone();
         let current_id = registry.agents[idx].id.clone();
         let branches = registry.agents[idx].branches.clone();
+        let known_main = registry.agents[idx].branch_id.clone();
+        let known_main = known_main.as_deref();
 
         if config_path.is_empty() {
             println!("Warning: No config path found for agent");
@@ -658,6 +943,7 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
             Ok(v) => v,
             Err(e) => {
                 println!("Error reading config for {config_path}: {e}");
+                failed += 1;
                 continue;
             }
         };
@@ -667,18 +953,10 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
             .unwrap_or("Unnamed Agent")
             .to_string();
 
-        println!("{name}: Will push (force override)");
-
-        if dry_run {
-            println!("[DRY RUN] Would update agent: {name}");
-            if let Some(branch) = &branch {
-                println!("  [DRY RUN] Would push to branch '{branch}'");
-            } else if let (Some(brs), Some(_)) = (&branches, &current_id) {
-                for branch_name in brs.keys() {
-                    println!("  [DRY RUN] Would push branch '{branch_name}'");
-                }
-            }
-            continue;
+        if force {
+            println!("{name}: Will push (force override)");
+        } else {
+            println!("{name}: Will push");
         }
 
         // Resolve a target branch id when --branch is given.
@@ -690,48 +968,88 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
                 }
                 Err(e) => {
                     println!("Error processing {name}: {e}");
+                    failed += 1;
                     continue;
                 }
             },
             _ => None,
         };
 
-        match &current_id {
-            None => match api::create_agent(ctx, &agent_config) {
-                Ok(new_id) => {
-                    println!("Created agent {name} (ID: {new_id})");
-                    registry.agents[idx].id = Some(new_id.clone());
-                    changes_made = true;
-                    verify::verify_agent_push(ctx, &name, &new_id, &agent_config, None);
-                }
-                Err(e) => {
-                    println!("Error processing {name}: {e}");
-                    continue;
-                }
-            },
-            Some(id) => match api::update_agent(
+        // A refused agent takes its registered branches with it, like any
+        // other failure to push the agent itself.
+        if let (Some(id), false) = (&current_id, force) {
+            if !may_push(
                 ctx,
+                &name,
                 id,
-                &agent_config,
-                version_description.as_deref(),
                 branch_id.as_deref(),
+                branch.as_deref(),
+                &state,
+                known_main,
             ) {
-                Ok(result) => {
-                    println!("Updated agent {name} (ID: {id})");
-                    if let Some(v) = result.version_id {
-                        registry.agents[idx].version_id = Some(v);
+                failed += 1;
+                continue;
+            }
+        }
+
+        if dry_run {
+            println!("[DRY RUN] Would update agent: {name}");
+            if let Some(branch) = &branch {
+                println!("  [DRY RUN] Would push to branch '{branch}'");
+            }
+        } else {
+            match &current_id {
+                None => match api::create_agent(ctx, &agent_config) {
+                    Ok(new_id) => {
+                        println!("Created agent {name} (ID: {new_id})");
+                        registry.agents[idx].id = Some(new_id.clone());
+                        registry_changed = true;
+                        tag_new_agent(ctx, &name, &new_id, &agent_config, &mut state);
+                        verify::verify_agent_push(ctx, &name, &new_id, &agent_config, None);
                     }
-                    if let Some(b) = result.branch_id {
-                        registry.agents[idx].branch_id = Some(b);
+                    Err(e) => {
+                        println!("Error processing {name}: {e}");
+                        failed += 1;
+                        continue;
                     }
-                    changes_made = true;
-                    verify::verify_agent_push(ctx, &name, id, &agent_config, branch_id.as_deref());
-                }
-                Err(e) => {
-                    println!("Error processing {name}: {e}");
-                    continue;
-                }
-            },
+                },
+                Some(id) => match api::update_agent(
+                    ctx,
+                    id,
+                    &agent_config,
+                    version_description.as_deref(),
+                    branch_id.as_deref(),
+                ) {
+                    Ok(result) => {
+                        println!("Updated agent {name} (ID: {id})");
+                        // A push to --branch says nothing about the agent's
+                        // own (main) branch, so only a plain push records it.
+                        if let (None, Some(b)) = (&branch_id, result.branch_id) {
+                            if registry.agents[idx].branch_id.as_deref() != Some(b.as_str()) {
+                                registry.agents[idx].branch_id = Some(b);
+                                registry_changed = true;
+                            }
+                        }
+                        verify::verify_agent_push(
+                            ctx,
+                            &name,
+                            id,
+                            &agent_config,
+                            branch_id.as_deref(),
+                        );
+                        if let Some(version_id) = &result.version_id {
+                            let main = result.main_branch_id.as_deref().or(known_main);
+                            state.set(id, state_branch(branch_id.as_deref(), main), version_id);
+                            warn_if_untagged(ctx, &name, id, version_id);
+                        }
+                    }
+                    Err(e) => {
+                        println!("Error processing {name}: {e}");
+                        failed += 1;
+                        continue;
+                    }
+                },
+            }
         }
 
         // Auto-push every registered branch config, unless a specific
@@ -750,45 +1068,57 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
                         Ok(v) => v,
                         Err(e) => {
                             println!("  ✗ Error pushing branch '{branch_name}': {e}");
+                            failed += 1;
                             continue;
                         }
                     };
+                    let label = format!("{name} (branch '{branch_name}')");
+                    let bid = branch_def.branch_id.as_str();
+                    if !force && !may_push(ctx, &label, &id, Some(bid), None, &state, known_main) {
+                        failed += 1;
+                        continue;
+                    }
+                    if dry_run {
+                        println!("  [DRY RUN] Would push branch '{branch_name}'");
+                        continue;
+                    }
                     println!("  Pushing branch '{branch_name}'...");
                     match api::update_agent(
                         ctx,
                         &id,
                         &branch_config,
                         version_description.as_deref(),
-                        Some(&branch_def.branch_id),
+                        Some(bid),
                     ) {
                         Ok(result) => {
-                            if let Some(v) = result.version_id {
-                                if let Some(entry) = registry.agents[idx]
-                                    .branches
-                                    .as_mut()
-                                    .and_then(|m| m.get_mut(branch_name))
-                                {
-                                    entry.version_id = Some(v);
-                                }
-                            }
                             println!("  ✓ Pushed branch '{branch_name}'");
-                            verify::verify_agent_push(
-                                ctx,
-                                &format!("{name} (branch '{branch_name}')"),
-                                &id,
-                                &branch_config,
-                                Some(&branch_def.branch_id),
-                            );
+                            verify::verify_agent_push(ctx, &label, &id, &branch_config, Some(bid));
+                            if let Some(version_id) = &result.version_id {
+                                let main = result.main_branch_id.as_deref().or(known_main);
+                                state.set(&id, state_branch(Some(bid), main), version_id);
+                                warn_if_untagged(ctx, &label, &id, version_id);
+                            }
                         }
-                        Err(e) => println!("  ✗ Error pushing branch '{branch_name}': {e}"),
+                        Err(e) => {
+                            println!("  ✗ Error pushing branch '{branch_name}': {e}");
+                            failed += 1;
+                        }
                     }
                 }
             }
         }
     }
 
-    if changes_made {
+    if !dry_run {
+        state.save_or_warn();
+    }
+    if registry_changed {
         project::save_agents(&registry)?;
+    }
+    if failed > 0 {
+        return Err(CliError::Validation(format!(
+            "{failed} resource(s) could not be pushed; see the errors above"
+        )));
     }
     Ok(())
 }
@@ -821,6 +1151,15 @@ fn pull_command() -> clap::Command {
                 .help("Directory to write config files into"),
         )
         .arg(
+            clap::Arg::new("config-format")
+                .long("config-format")
+                .value_parser(FORMAT_NAMES)
+                .help(
+                    "Format of newly created config files: json (default), yaml or toml. \
+                     Existing files keep their format; a new branch file follows its agent's",
+                ),
+        )
+        .arg(
             clap::Arg::new("update")
                 .long("update")
                 .action(clap::ArgAction::SetTrue)
@@ -831,6 +1170,19 @@ fn pull_command() -> clap::Command {
                 .long("all")
                 .action(clap::ArgAction::SetTrue)
                 .help("Pull everything (new and existing)"),
+        )
+        .arg(
+            clap::Arg::new("sparse")
+                .long("sparse")
+                .action(clap::ArgAction::SetTrue)
+                .help(
+                    "Keep the authored config shape. An existing file keeps its keys \
+                     and gains only live values that are not null or empty; a new file \
+                     drops nulls, empty objects, and empty arrays. Workflow node and \
+                     edge ids follow the live workflow, and free-form JSON values are \
+                     copied whole. Without this flag, --update writes the full server \
+                     representation",
+                ),
         )
         .arg(
             clap::Arg::new("yes")
@@ -847,9 +1199,13 @@ fn handle_pull(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
     let all_branches = matches.get_flag("all-branches");
     let output_dir =
         opt_string(matches, "output-dir").unwrap_or_else(|| "agent_configs".to_string());
+    let config_format = opt_string(matches, "config-format")
+        .as_deref()
+        .and_then(ConfigFormat::from_name);
     let dry_run = dry_run_flag(matches);
     let update = matches.get_flag("update");
     let all = matches.get_flag("all");
+    let sparse = matches.get_flag("sparse");
 
     if branch.is_some() && agent.is_none() {
         return Err(CliError::Validation(
@@ -879,6 +1235,7 @@ fn handle_pull(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
         project::save_agents(&registry)?;
         registry
     };
+    let mut state = VersionState::load(&registry);
 
     // Build the remote work list: (agent_id, name).
     let remote: Vec<(String, String)> = if let Some(agent) = &agent {
@@ -961,6 +1318,9 @@ fn handle_pull(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
     }
 
     let mut processed = 0;
+    // Configs that couldn't be written (TOML can't hold some values). The
+    // rest are still registered, so a retry doesn't duplicate their files.
+    let mut failed = 0;
     for (action, id, name, existing_idx) in &plan {
         if *action == PullAction::Skip {
             println!("⊘ Skipping '{name}' (already exists, use --update to overwrite)");
@@ -990,7 +1350,7 @@ fn handle_pull(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
                 continue;
             }
         };
-        let config = build_pulled_config(name, &live);
+        let full = build_pulled_config(name, &live);
         let version_id = live
             .get("version_id")
             .and_then(Value::as_str)
@@ -999,69 +1359,158 @@ fn handle_pull(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
             .get("branch_id")
             .and_then(Value::as_str)
             .map(String::from);
+        let live_main = live.get("main_branch_id").and_then(Value::as_str);
+        // The agent's entry names its main branch. A plain pull reads that
+        // branch; with --branch the one read is some other branch, which must
+        // not take its place: push and `--all-branches` would then treat it
+        // as main.
+        let agent_main = match &branch_id {
+            None => live_branch_id.clone(),
+            Some(_) => live_main.map(String::from),
+        };
 
         let entry_idx = match existing_idx {
             Some(i) => {
                 let cfg_path = registry.agents[*i].config.clone();
-                project::write_json_in_project(&cfg_path, &config)?;
-                if let Some(v) = &version_id {
-                    registry.agents[*i].version_id = Some(v.clone());
+                let config = match config_to_write(&full, Some(&cfg_path), sparse) {
+                    Ok(config) => config,
+                    Err(e) => {
+                        println!("  ✗ Error reading '{name}': {e}");
+                        failed += 1;
+                        continue;
+                    }
+                };
+                if let Err(e) = project::write_config_in_project(&cfg_path, &config) {
+                    println!("  ✗ Error saving '{name}': {e}");
+                    failed += 1;
+                    continue;
                 }
-                if let Some(b) = &live_branch_id {
+                if let Some(b) = &agent_main {
                     registry.agents[*i].branch_id = Some(b.clone());
                 }
                 println!("  ✓ Updated '{name}' (config: {cfg_path})");
                 *i
             }
             None => {
-                let cfg_path = project::generate_unique_filename(&output_dir, name, ".json")
+                let ext = new_config_ext(config_format, None);
+                let cfg_path = project::generate_unique_filename(&output_dir, name, ext)
                     .display()
                     .to_string();
-                project::write_json_in_project(&cfg_path, &config)?;
+                // No file yet: `--sparse` prunes defaults instead of merging.
+                let config = match config_to_write(&full, None, sparse) {
+                    Ok(config) => config,
+                    Err(e) => {
+                        println!("  ✗ Error preparing '{name}': {e}");
+                        failed += 1;
+                        continue;
+                    }
+                };
+                if let Err(e) = project::write_config_in_project(&cfg_path, &config) {
+                    println!("  ✗ Error saving '{name}': {e}");
+                    failed += 1;
+                    continue;
+                }
                 registry.agents.push(project::AgentDefinition {
                     config: cfg_path.clone(),
                     id: Some(id.clone()),
-                    branch_id: live_branch_id.clone(),
-                    version_id: version_id.clone(),
+                    branch_id: agent_main.clone(),
+                    version_id: None,
                     branches: None,
                 });
                 println!("  ✓ Added '{name}' (config: {cfg_path})");
                 registry.agents.len() - 1
             }
         };
+        processed += 1;
+        // Recorded only now that the file holds the live config: a version
+        // marked as synced whose config never reached disk would let the next
+        // push overwrite it. With --branch the version is that branch's, and
+        // is recorded once the branch file is written too.
+        if let (None, Some(v)) = (&branch_id, &version_id) {
+            state.set(id, None, v);
+        }
 
         // --branch: persist the branch config alongside the main one.
         if let (Some(branch), Some(bid)) = (&branch, &branch_id) {
-            let branch_path = project::generate_unique_filename(
-                &output_dir,
-                &format!("{name}.{branch}"),
-                ".json",
-            )
-            .display()
-            .to_string();
-            project::write_json_in_project(&branch_path, &config)?;
+            // A branch pulled before keeps its file (and so its format), found
+            // by the name or ID it was registered under, rather than gaining a
+            // second file next to a stale one.
+            let registered = registry.agents[entry_idx].branches.as_ref().and_then(|m| {
+                m.iter()
+                    .find(|(key, def)| *key == branch || def.branch_id == *bid)
+                    .map(|(key, def)| (key.clone(), def.config.clone()))
+            });
+            let (branch_key, branch_path, existing_branch_path) = match registered {
+                Some((key, path)) => (key, path.clone(), Some(path)),
+                None => (
+                    branch.clone(),
+                    project::generate_unique_filename(
+                        &output_dir,
+                        &format!("{name}.{branch}"),
+                        new_config_ext(config_format, Some(&registry.agents[entry_idx].config)),
+                    )
+                    .display()
+                    .to_string(),
+                    None,
+                ),
+            };
+            let branch_config =
+                match config_to_write(&full, existing_branch_path.as_deref(), sparse) {
+                    Ok(config) => config,
+                    Err(e) => {
+                        println!("  ✗ Error reading branch '{branch}' of '{name}': {e}");
+                        failed += 1;
+                        continue;
+                    }
+                };
+            if let Err(e) = project::write_config_in_project(&branch_path, &branch_config) {
+                println!("  ✗ Error saving branch '{branch}' of '{name}': {e}");
+                failed += 1;
+                continue;
+            }
             let branches = registry.agents[entry_idx]
                 .branches
                 .get_or_insert_with(Default::default);
             branches.insert(
-                branch.clone(),
+                branch_key,
                 project::BranchDefinition {
                     config: branch_path.clone(),
                     branch_id: bid.clone(),
-                    version_id: version_id.clone(),
+                    version_id: None,
                 },
             );
+            if let Some(v) = &version_id {
+                // The same main branch a push will go by: the API's, else the
+                // one in agents.json.
+                let main = live_main.or(registry.agents[entry_idx].branch_id.as_deref());
+                state.set(id, state_branch(Some(bid), main), v);
+            }
             println!("  ✓ Stored branch '{branch}' config ({branch_path})");
         }
 
         if all_branches {
-            pull_all_branches(ctx, id, name, entry_idx, &mut registry, &output_dir)?;
+            match pull_all_branches(
+                ctx,
+                id,
+                name,
+                entry_idx,
+                &mut registry,
+                &mut state,
+                &output_dir,
+                config_format,
+                sparse,
+            ) {
+                Ok(n) => failed += n,
+                Err(e) => {
+                    println!("  ✗ Error pulling branches of '{name}': {e}");
+                    failed += 1;
+                }
+            }
         }
-
-        processed += 1;
     }
 
     if !dry_run && processed > 0 {
+        state.save_or_warn();
         project::save_agents(&registry)?;
         println!("\nUpdated {}", project::AGENTS_FILE);
     }
@@ -1077,25 +1526,45 @@ fn handle_pull(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
             );
         }
     }
+    if failed > 0 {
+        return Err(CliError::Validation(format!(
+            "{failed} config(s) could not be saved; see the errors above"
+        )));
+    }
     Ok(())
+}
+
+/// Extension for a config file a pull creates: `--config-format` when given,
+/// else the format of `agent_config` (the agent's main config, so its branch
+/// files match it), else JSON.
+fn new_config_ext(flag: Option<ConfigFormat>, agent_config: Option<&str>) -> &'static str {
+    flag.or_else(|| agent_config.map(|c| ConfigFormat::from_path(Path::new(c))))
+        .unwrap_or(ConfigFormat::Json)
+        .extension()
 }
 
 /// Pull every non-archived, non-main branch for an agent into config files
 /// tracked under its `agents.json` entry. Ports v0's `pullAllBranches`.
+/// Returns how many branch configs couldn't be written.
 fn pull_all_branches(
     ctx: &AppContext,
     agent_id: &str,
     agent_name: &str,
     entry_idx: usize,
     registry: &mut project::AgentsConfig,
+    state: &mut VersionState,
     output_dir: &str,
-) -> Result<(), CliError> {
+    config_format: Option<ConfigFormat>,
+    sparse: bool,
+) -> Result<usize, CliError> {
     println!("  Fetching branches for '{agent_name}'...");
     let branches = api::list_branches(ctx, agent_id, false)?;
     if branches.is_empty() {
         println!("  No branches found for '{agent_name}'");
-        return Ok(());
+        return Ok(0);
     }
+
+    let mut failed = 0;
 
     let parent_branch_id = registry.agents[entry_idx].branch_id.clone();
     for branch in &branches {
@@ -1123,23 +1592,32 @@ fn pull_all_branches(
                 continue;
             }
         };
-        let branch_config = build_pulled_config(agent_name, &live);
-        let version_id = live
-            .get("version_id")
-            .and_then(Value::as_str)
-            .map(String::from);
+        let full = build_pulled_config(agent_name, &live);
 
         let existing_path = registry.agents[entry_idx]
             .branches
             .as_ref()
             .and_then(|m| m.get(bname))
             .map(|b| b.config.clone());
-        let branch_path = existing_path.unwrap_or_else(|| {
-            project::generate_unique_filename(output_dir, &format!("{agent_name}.{bname}"), ".json")
+        let branch_path = existing_path.clone().unwrap_or_else(|| {
+            let ext = new_config_ext(config_format, Some(&registry.agents[entry_idx].config));
+            project::generate_unique_filename(output_dir, &format!("{agent_name}.{bname}"), ext)
                 .display()
                 .to_string()
         });
-        project::write_json_in_project(&branch_path, &branch_config)?;
+        let branch_config = match config_to_write(&full, existing_path.as_deref(), sparse) {
+            Ok(config) => config,
+            Err(e) => {
+                println!("  ✗ Error reading branch '{bname}': {e}");
+                failed += 1;
+                continue;
+            }
+        };
+        if let Err(e) = project::write_config_in_project(&branch_path, &branch_config) {
+            println!("  ✗ Error saving branch '{bname}': {e}");
+            failed += 1;
+            continue;
+        }
 
         let map = registry.agents[entry_idx]
             .branches
@@ -1149,9 +1627,17 @@ fn pull_all_branches(
             project::BranchDefinition {
                 config: branch_path.clone(),
                 branch_id: bid.to_string(),
-                version_id,
+                version_id: None,
             },
         );
+        // Only once the file is written; see the same step in `handle_pull`.
+        if let Some(version_id) = live.get("version_id").and_then(Value::as_str) {
+            let main = live
+                .get("main_branch_id")
+                .and_then(Value::as_str)
+                .or(parent_branch_id.as_deref());
+            state.set(agent_id, state_branch(Some(bid), main), version_id);
+        }
         println!("  ✓ Branch '{bname}' ({branch_path})");
     }
 
@@ -1163,7 +1649,7 @@ fn pull_all_branches(
     if count > 0 {
         println!("  {count} branch(es) stored");
     }
-    Ok(())
+    Ok(failed)
 }
 
 /// Extract the on-disk config (name + conversation_config + platform_settings
@@ -1196,9 +1682,216 @@ fn build_pulled_config(name: &str, live: &Value) -> Value {
     Value::Object(obj)
 }
 
+/// Config to write for one pull. Without `--sparse` this is `full` unchanged.
+/// With it, an existing file is merged and a missing file is pruned.
+fn config_to_write(
+    full: &Value,
+    existing_path: Option<&str>,
+    sparse: bool,
+) -> Result<Value, CliError> {
+    let local = if sparse {
+        match existing_path {
+            Some(path) => read_existing_config(path)?,
+            None => None,
+        }
+    } else {
+        None
+    };
+    Ok(stored_pulled_config(full, local.as_ref(), sparse))
+}
+
+/// The on-disk config at `path_str`, or `None` when that file does not exist
+/// yet. The extension selects JSON, YAML, or TOML.
+fn read_existing_config(path_str: &str) -> Result<Option<Value>, CliError> {
+    let path = project::resolve_in_project(path_str)?;
+    if !path.is_file() {
+        return Ok(None);
+    }
+    project::read_value_in_project(path_str).map(Some)
+}
+
+/// `full` when `sparse` is false, so a pull without the flag still writes the
+/// whole server representation. Otherwise [`sparse_pulled_config`].
+fn stored_pulled_config(full: &Value, local: Option<&Value>, sparse: bool) -> Value {
+    if sparse {
+        sparse_pulled_config(full, local)
+    } else {
+        full.clone()
+    }
+}
+
+/// Sparse on-disk config.
+///
+/// `full` is [`build_pulled_config`]. `local` is the file already on disk, or
+/// `None` when this pull creates the file.
+///
+/// An existing file keeps every key path it already has. Objects are walked;
+/// arrays and scalars are replaced with the live value (arrays are leaves).
+/// A live key the file does not have is added only when it is not a platform
+/// default: JSON null, an empty object, an empty array, or an object that
+/// prunes to empty. Scalars stay, including `false`, `0`, and `""`. `name`
+/// is always kept. A null `workflow` is already absent from `full` and is not
+/// copied back from the local file. `agent_id` and `version_id` are never
+/// written — those stay in `agents.json`.
+///
+/// Two shapes are not ordinary config trees. `workflow.nodes` and
+/// `workflow.edges` are id maps: membership follows the live workflow, so a
+/// node or edge deleted in the dashboard is not written back, while a
+/// surviving entry keeps the local field's shape. A free-form JSON value
+/// ([`is_literal_key`]) is copied whole.
+fn sparse_pulled_config(full: &Value, local: Option<&Value>) -> Value {
+    let value = match local {
+        Some(local @ Value::Object(_)) => merge_sparse(full, local),
+        _ => prune_defaults(full).unwrap_or_else(|| json!({})),
+    };
+    finish_sparse_config(full, value)
+}
+
+/// Walk `local` against `full`. Objects recurse. Anything else takes the live
+/// value, including null, so a key the user authored is still written when
+/// the server clears it.
+fn merge_sparse(full: &Value, local: &Value) -> Value {
+    merge_sparse_at(full, local, "")
+}
+
+fn merge_sparse_at(full: &Value, local: &Value, path: &str) -> Value {
+    match (full, local) {
+        (Value::Object(full_map), Value::Object(local_map)) => {
+            // Node and edge ids are the map's keys. A key only the local file
+            // has was deleted on the server; copying it back would make the
+            // next push restore it.
+            let id_map = path == "workflow.nodes" || path == "workflow.edges";
+            let mut out = serde_json::Map::new();
+            for (key, local_value) in local_map {
+                match full_map.get(key) {
+                    Some(full_value) if is_literal_key(key) => {
+                        // The whole subtree is data, including nulls and empty
+                        // containers. A null for the field itself still records
+                        // that an authored key was cleared.
+                        out.insert(key.clone(), full_value.clone());
+                    }
+                    Some(full_value) => {
+                        out.insert(
+                            key.clone(),
+                            merge_sparse_at(full_value, local_value, &join_path(path, key)),
+                        );
+                    }
+                    // The live workflow omitted `nodes` or `edges` entirely.
+                    None if workflow_id_key(path, key) => {}
+                    None if id_map => {}
+                    None => {
+                        out.insert(key.clone(), local_value.clone());
+                    }
+                }
+            }
+            for (key, full_value) in full_map {
+                if local_map.contains_key(key) {
+                    continue;
+                }
+                if is_literal_key(key) {
+                    if !full_value.is_null() {
+                        out.insert(key.clone(), full_value.clone());
+                    }
+                    continue;
+                }
+                if let Some(pruned) = prune_defaults(full_value) {
+                    out.insert(key.clone(), pruned);
+                }
+            }
+            Value::Object(out)
+        }
+        (full, _) => full.clone(),
+    }
+}
+
+fn join_path(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_string()
+    } else {
+        format!("{path}.{key}")
+    }
+}
+
+/// `nodes` and `edges` directly under `workflow`. Their keys are ids, not
+/// authored fields.
+fn workflow_id_key(path: &str, key: &str) -> bool {
+    path == "workflow" && (key == "nodes" || key == "edges")
+}
+
+/// `None` when `value` is a default stand-in and should be left out of a
+/// sparse file. Arrays are leaves: a non-empty array is kept whole, null
+/// elements included. A free-form JSON value is kept whole too, except a
+/// null for the field itself, which still means unset.
+fn prune_defaults(value: &Value) -> Option<Value> {
+    prune_defaults_in(value, false)
+}
+
+fn prune_defaults_in(value: &Value, literal: bool) -> Option<Value> {
+    if literal {
+        return match value {
+            Value::Null => None,
+            other => Some(other.clone()),
+        };
+    }
+    match value {
+        Value::Null => None,
+        Value::Array(items) if items.is_empty() => None,
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, child) in map {
+                if let Some(pruned) = prune_defaults_in(child, is_literal_key(key)) {
+                    out.insert(key.clone(), pruned);
+                }
+            }
+            if out.is_empty() {
+                None
+            } else {
+                Some(Value::Object(out))
+            }
+        }
+        _ => Some(value.clone()),
+    }
+}
+
+fn finish_sparse_config(full: &Value, mut value: Value) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        if let Some(name) = full.get("name") {
+            obj.insert("name".to_string(), name.clone());
+        }
+        obj.remove("agent_id");
+        obj.remove("version_id");
+        // A null or absent workflow is left out of `full`. Dropping it here
+        // too matches a full pull: the file does not keep a workflow the
+        // server no longer has, which push would otherwise send.
+        if full.get("workflow").is_none() {
+            obj.remove("workflow");
+        }
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_words_no_shell_would_split_or_expand_are_printed_bare() {
+        for word in ["beta", "agtbrch_01abc", "release/2.1", "qa-tests"] {
+            assert!(is_shell_safe(word), "{word:?}");
+        }
+        for word in [
+            "",
+            "QA tests",
+            "-beta",
+            "a;b",
+            "$HOME",
+            "it's",
+            "a\"b",
+            "caf\u{e9}",
+        ] {
+            assert!(!is_shell_safe(word), "{word:?}");
+        }
+    }
 
     /// Every command in the next-steps must be one a new user can paste and
     /// run. A tester copied these and hit a 422 on the tool name and a
@@ -1295,5 +1988,420 @@ mod tests {
 
         let absent = build_pulled_config("A", &json!({}));
         assert!(absent.get("workflow").is_none());
+    }
+
+    #[test]
+    fn pull_accepts_sparse() {
+        let matches = pull_command().get_matches_from(["pull", "--sparse", "--update"]);
+        assert!(matches.get_flag("sparse"));
+        assert!(matches.get_flag("update"));
+    }
+
+    #[test]
+    fn sparse_update_of_a_minimal_config_stays_minimal() {
+        // The authored file is a name, one nested prompt, and a workflow.
+        // The live agent is the same shape buried in nulls and empty arrays.
+        let local = json!({
+            "name": "Support",
+            "agent_id": "local-id",
+            "version_id": "local-ver",
+            "conversation_config": {
+                "agent": { "prompt": { "prompt": "old prompt" } }
+            },
+            "workflow": {
+                "nodes": { "start": { "type": "start" } },
+                "edges": { "e": { "source": "start", "target": "end" } }
+            }
+        });
+        let live = json!({
+            "agent_id": "agent_1",
+            "version_id": "ver_1",
+            "conversation_config": {
+                "agent": {
+                    "first_message": null,
+                    "language": null,
+                    "prompt": {
+                        "prompt": "live prompt",
+                        "llm": null,
+                        "temperature": null,
+                        "tool_ids": [],
+                        "tools": [],
+                        "knowledge_base": []
+                    }
+                },
+                "tts": {},
+                "asr": { "keywords": [] }
+            },
+            "platform_settings": {
+                "auth": { "enable_auth": null },
+                "widget": {},
+                "evaluation": { "criteria": [] }
+            },
+            "tags": [],
+            "workflow": {
+                "nodes": { "start": { "type": "start", "position": null } },
+                "edges": {
+                    "e": { "source": "start", "target": "end", "forward_condition": null }
+                },
+                "prevent_subagent_loops": null
+            }
+        });
+        let full = build_pulled_config("Support", &live);
+        let sparse = sparse_pulled_config(&full, Some(&local));
+        assert_eq!(
+            sparse,
+            json!({
+                "name": "Support",
+                "conversation_config": {
+                    "agent": { "prompt": { "prompt": "live prompt" } }
+                },
+                "workflow": {
+                    "nodes": { "start": { "type": "start" } },
+                    "edges": { "e": { "source": "start", "target": "end" } }
+                }
+            })
+        );
+        assert!(sparse.get("agent_id").is_none());
+        assert!(sparse.get("version_id").is_none());
+    }
+
+    #[test]
+    fn sparse_adds_a_live_value_absent_locally() {
+        let local = json!({
+            "name": "Support",
+            "conversation_config": {
+                "agent": { "prompt": { "prompt": "hi" } }
+            }
+        });
+        let live = json!({
+            "conversation_config": {
+                "agent": {
+                    "first_message": "Hello there",
+                    "prompt": { "prompt": "hi" }
+                }
+            },
+            "platform_settings": {
+                "auth": { "enable_auth": false, "shareable_token": null }
+            },
+            "tags": ["billing"]
+        });
+        let full = build_pulled_config("Support", &live);
+        let sparse = sparse_pulled_config(&full, Some(&local));
+        assert_eq!(
+            sparse["conversation_config"]["agent"]["first_message"],
+            json!("Hello there")
+        );
+        assert_eq!(sparse["tags"], json!(["billing"]));
+        // A new object is pruned: the null sibling is not copied in with it.
+        assert_eq!(
+            sparse["platform_settings"],
+            json!({ "auth": { "enable_auth": false } })
+        );
+        assert_eq!(
+            sparse["conversation_config"]["agent"]["prompt"]["prompt"],
+            "hi"
+        );
+    }
+
+    #[test]
+    fn sparse_skips_null_empty_object_and_empty_array_absent_locally() {
+        let local = json!({ "name": "Support" });
+        let live = json!({
+            "conversation_config": {
+                "agent": {
+                    "language": null,
+                    "prompt": { "llm": null, "tool_ids": [] }
+                },
+                "tts": {}
+            },
+            "platform_settings": {
+                "widget": {},
+                "auth": { "enable_auth": null }
+            },
+            "tags": []
+        });
+        let full = build_pulled_config("Support", &live);
+        let sparse = sparse_pulled_config(&full, Some(&local));
+        assert_eq!(sparse, json!({ "name": "Support" }));
+    }
+
+    #[test]
+    fn sparse_keeps_a_local_key_when_the_live_value_is_null() {
+        // The user authored the key, so a later null still has to be written.
+        // Otherwise the next push would leave the old server value in place.
+        let local = json!({
+            "name": "Support",
+            "conversation_config": {
+                "agent": {
+                    "language": "en",
+                    "prompt": { "prompt": "hi", "llm": "gemini-2.5-flash" }
+                }
+            },
+            "tags": ["support"]
+        });
+        let live = json!({
+            "conversation_config": {
+                "agent": {
+                    "language": null,
+                    "prompt": { "prompt": "hi", "llm": null }
+                }
+            },
+            "tags": []
+        });
+        let full = build_pulled_config("Support", &live);
+        let sparse = sparse_pulled_config(&full, Some(&local));
+        assert_eq!(
+            sparse["conversation_config"]["agent"]["language"],
+            Value::Null
+        );
+        assert_eq!(
+            sparse["conversation_config"]["agent"]["prompt"]["llm"],
+            Value::Null
+        );
+        assert_eq!(
+            sparse["conversation_config"]["agent"]["prompt"]["prompt"],
+            json!("hi")
+        );
+        // An authored array is a leaf: the live value replaces it, even when
+        // that value is empty.
+        assert_eq!(sparse["tags"], json!([]));
+    }
+
+    #[test]
+    fn without_sparse_the_full_payload_is_unchanged() {
+        let local = json!({
+            "name": "Support",
+            "conversation_config": {
+                "agent": { "prompt": { "prompt": "only this" } }
+            }
+        });
+        let live = json!({
+            "agent_id": "agent_1",
+            "version_id": "ver_1",
+            "conversation_config": {
+                "agent": {
+                    "language": null,
+                    "prompt": { "prompt": "only this", "tools": [] }
+                }
+            },
+            "platform_settings": { "widget": {} },
+            "tags": []
+        });
+        let full = build_pulled_config("Support", &live);
+        let written = stored_pulled_config(&full, Some(&local), false);
+        assert_eq!(written, full);
+        assert_eq!(
+            written["conversation_config"]["agent"]["language"],
+            Value::Null
+        );
+        assert_eq!(
+            written["conversation_config"]["agent"]["prompt"]["tools"],
+            json!([])
+        );
+        assert_eq!(written["platform_settings"], json!({ "widget": {} }));
+        assert_eq!(written["tags"], json!([]));
+        assert!(written.get("agent_id").is_none());
+        assert!(written.get("version_id").is_none());
+    }
+
+    #[test]
+    fn sparse_omits_a_null_workflow() {
+        let live = json!({
+            "conversation_config": {
+                "agent": { "prompt": { "prompt": "hi" } }
+            },
+            "platform_settings": {},
+            "tags": [],
+            "workflow": Value::Null
+        });
+        let full = build_pulled_config("Support", &live);
+        assert!(full.get("workflow").is_none());
+
+        // A first sparse pull prunes the empty blocks and still has no workflow.
+        let created = sparse_pulled_config(&full, None);
+        assert!(created.get("workflow").is_none());
+        assert_eq!(
+            created,
+            json!({
+                "name": "Support",
+                "conversation_config": {
+                    "agent": { "prompt": { "prompt": "hi" } }
+                }
+            })
+        );
+
+        // An existing file's workflow is dropped too: the server no longer has one.
+        let local = json!({
+            "name": "Support",
+            "conversation_config": {
+                "agent": { "prompt": { "prompt": "old" } }
+            },
+            "workflow": { "nodes": { "start": { "type": "start" } } }
+        });
+        let updated = sparse_pulled_config(&full, Some(&local));
+        assert!(updated.get("workflow").is_none());
+        assert_eq!(
+            updated["conversation_config"]["agent"]["prompt"]["prompt"],
+            json!("hi")
+        );
+    }
+
+    #[test]
+    fn sparse_new_file_drops_defaults_but_keeps_a_real_workflow() {
+        let live = json!({
+            "conversation_config": {
+                "agent": {
+                    "language": null,
+                    "prompt": { "prompt": "hi", "tools": [] }
+                },
+                "tts": {}
+            },
+            "platform_settings": {},
+            "tags": [],
+            "workflow": {
+                "nodes": { "start": { "type": "start", "position": null } },
+                "edges": {}
+            }
+        });
+        let full = build_pulled_config("Support", &live);
+        let sparse = sparse_pulled_config(&full, None);
+        assert_eq!(
+            sparse,
+            json!({
+                "name": "Support",
+                "conversation_config": {
+                    "agent": { "prompt": { "prompt": "hi" } }
+                },
+                "workflow": {
+                    "nodes": { "start": { "type": "start" } }
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn sparse_update_drops_workflow_nodes_and_edges_deleted_remotely() {
+        // Membership of the id maps follows the live workflow. A surviving
+        // entry keeps fields the local file authored and the server did not
+        // return, and does not gain a null the server added.
+        let local = json!({
+            "name": "Support",
+            "workflow": {
+                "nodes": {
+                    "start": { "type": "start", "label": "Start" },
+                    "middle": { "type": "override_agent", "label": "Gone" }
+                },
+                "edges": {
+                    "e1": { "source": "start", "target": "middle" },
+                    "e2": { "source": "middle", "target": "end" }
+                }
+            }
+        });
+        let live = json!({
+            "workflow": {
+                "nodes": {
+                    "start": { "type": "start", "position": null },
+                    "end": { "type": "end", "label": "End" }
+                },
+                "edges": {
+                    "e1": { "source": "start", "target": "end", "forward_condition": null }
+                }
+            }
+        });
+        let full = build_pulled_config("Support", &live);
+        let sparse = sparse_pulled_config(&full, Some(&local));
+        assert_eq!(
+            sparse["workflow"],
+            json!({
+                "nodes": {
+                    "start": { "type": "start", "label": "Start" },
+                    "end": { "type": "end", "label": "End" }
+                },
+                "edges": {
+                    "e1": { "source": "start", "target": "end" }
+                }
+            })
+        );
+
+        // The live workflow dropped `edges` entirely, rather than sending the
+        // map with the deleted id removed.
+        let no_edges = json!({
+            "workflow": {
+                "nodes": { "start": { "type": "start" } }
+            }
+        });
+        let full = build_pulled_config("Support", &no_edges);
+        let sparse = sparse_pulled_config(&full, Some(&local));
+        assert!(sparse["workflow"].get("edges").is_none());
+        assert!(sparse["workflow"]["nodes"].get("middle").is_none());
+        assert_eq!(
+            sparse["workflow"]["nodes"]["start"]["label"],
+            json!("Start")
+        );
+    }
+
+    #[test]
+    fn sparse_preserves_literal_placeholder_json() {
+        // Nulls and empty containers inside a placeholder are data. Pruning
+        // them would make the next push overwrite the value on the server.
+        let placeholders = json!({
+            "payload": { "keep": 1, "cleared": null, "items": [] }
+        });
+        let live = json!({
+            "conversation_config": {
+                "agent": {
+                    "prompt": { "prompt": "hi", "tools": [] },
+                    "dynamic_variables": {
+                        "dynamic_variable_placeholders": placeholders
+                    }
+                }
+            },
+            "tags": []
+        });
+        let full = build_pulled_config("Support", &live);
+
+        let created = sparse_pulled_config(&full, None);
+        assert_eq!(
+            created["conversation_config"]["agent"]["dynamic_variables"]
+                ["dynamic_variable_placeholders"],
+            placeholders
+        );
+        assert!(created["conversation_config"]["agent"]["prompt"]
+            .get("tools")
+            .is_none());
+
+        // Added onto an existing file that did not mention the key yet.
+        let local = json!({
+            "name": "Support",
+            "conversation_config": {
+                "agent": { "prompt": { "prompt": "old" } }
+            }
+        });
+        let added = sparse_pulled_config(&full, Some(&local));
+        assert_eq!(
+            added["conversation_config"]["agent"]["dynamic_variables"]
+                ["dynamic_variable_placeholders"],
+            placeholders
+        );
+
+        // An existing partial placeholder is replaced by the live value whole,
+        // not merged in a way that drops the nulls.
+        let partial = json!({
+            "name": "Support",
+            "conversation_config": {
+                "agent": {
+                    "prompt": { "prompt": "old" },
+                    "dynamic_variables": {
+                        "dynamic_variable_placeholders": { "payload": { "keep": 0 } }
+                    }
+                }
+            }
+        });
+        let merged = sparse_pulled_config(&full, Some(&partial));
+        assert_eq!(
+            merged["conversation_config"]["agent"]["dynamic_variables"]
+                ["dynamic_variable_placeholders"],
+            placeholders
+        );
     }
 }
